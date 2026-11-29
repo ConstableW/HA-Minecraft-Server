@@ -1,0 +1,43 @@
+<!doctype html><html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1500x820">
+<!-- HASEC-Mockup „hassos-plugins-v2“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+<meta charset="utf-8"><style>
+body{margin:0;font:12px system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;height:820px}
+.side{width:104px;background:var(--surface);border-right:1px solid var(--border);padding:8px 0;flex:none}
+.side div{padding:7px 12px;color:var(--muted);font-size:11px}.side .h{color:var(--fg);font-size:13px;padding-bottom:12px}
+.main{flex:1;padding:12px 16px;position:relative}
+h1{font-size:15px;margin:0 0 8px}h2{font-size:14px;margin:12px 0 6px}
+.tabs span{display:inline-block;padding:4px 9px;margin:0 4px 6px 0;background:var(--surface);border:1px solid var(--border);border-radius:4px;font-size:11px}
+.tabs .on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.box{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.new{outline:2px dashed var(--accent);outline-offset:2px}
+table{width:100%;border-collapse:collapse}th{color:var(--accent);text-align:left;font-size:11px;padding:5px}td{padding:6px 5px;border-top:1px solid var(--border)}
+.b{border:1px solid;border-radius:9px;padding:0 7px;font-size:11px}.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}.mu{color:var(--muted)}
+button{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:3px 8px;font-size:11px}
+.dlg{position:absolute;right:40px;top:330px;width:420px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.note{font-size:11px;color:var(--muted)}
+</style></head><body>
+<div class="side"><div class="h">Home Assistant</div><div>Übersicht</div><div>3D Druck</div><div>Energie</div><div>Kalender</div><div>Minecraft Server</div><div>Netdata</div></div>
+<div class="main">
+<div class="note" style="margin-bottom:6px">Soll-Entwurf v2. Vorhanden = normale Darstellung (Tabelle, Upload). Gestrichelt = neu. Nur die Plugins-Seite; weitere Reiter folgen.</div>
+<h1>Minecraft Server</h1>
+<div class="tabs"><span>Dashboard</span><span>Spieler</span><span>Spieler &amp; Rechte</span><span>Challenges</span><span>Security</span><span>Alerts</span><span>Kickconfig</span><span>Systemmessages</span><span>Backup</span><span>Welten</span><span class="on">Plugins</span><span>Mods</span><span>Admin</span></div>
+<h2>Plugins</h2>
+<div class="box new">Server: PAPER · Minecraft 1.21.4 · <b>Plugins gelten für alle Welten</b> &nbsp; <span class="warn">1 Änderung gespeichert, aktiv nach Neustart</span> <button>Server neu starten</button></div>
+<div class="box">
+<div style="margin-bottom:8px" class="new"><button style="width:260px;text-align:left">Plugin suchen …</button> <button>Alle</button> <button>Aktiv</button> <button>Deaktiviert</button></div>
+<table><tr><th>Datei</th><th>Interner Name</th><th>Version (neu)</th><th>Status</th><th>Größe</th><th>Aktion</th></tr>
+<tr><td>LuckPerms-Bukkit-5.4.141.jar</td><td>LuckPerms</td><td>5.4.141</td><td><span class="b ok">Datei geprüft</span></td><td>2,1 MB</td><td><button>Download</button> <button>Deaktivieren</button> <button>Löschen</button></td></tr>
+<tr><td>grimac-2.3.71.jar</td><td>GrimAC</td><td>2.3.71</td><td><span class="b warn">Neustart ausstehend</span></td><td>6,8 MB</td><td><button>Download</button> <button>Deaktivieren</button> <button>Löschen</button></td></tr>
+<tr><td>broken.jar</td><td>–</td><td>–</td><td><span class="b err">Interner Name ungültig</span></td><td>0,1 MB</td><td><button>Download</button> <button>Löschen</button></td></tr>
+<tr class="new"><td class="mu">Geyser-Spigot.jar</td><td>Geyser-Spigot</td><td>2.6.0</td><td><span class="b mu">Deaktiviert</span></td><td>14 MB</td><td><button>Wieder aktivieren</button></td></tr></table>
+<div style="margin-top:10px"><button>Datei wählen …</button> <button>JAR hochladen</button></div>
+<div class="note new" style="margin-top:8px;padding:4px 8px;display:inline-block">Ohne Adminrechte: Upload und Löschen ausgeblendet, stattdessen „Änderungen nur für Admins“.</div>
+</div>
+<div class="dlg new"><b>Plugin ersetzen?</b>
+<div style="display:flex;gap:8px;margin:8px 0"><div class="box" style="flex:1;margin:0">Vorhanden<br>grimac-2.3.70.jar</div><div class="box" style="flex:1;margin:0">Neu<br>grimac-2.3.71.jar</div></div>
+<div class="note">Die Vorversion wird gesichert und lässt sich zurückholen. Wirksam nach Neustart.</div>
+<div style="text-align:right;margin-top:8px"><button>Abbrechen</button> <button style="background:var(--accent);color:#fff">Ersetzen und sichern</button></div></div>
+</div></body></html>
