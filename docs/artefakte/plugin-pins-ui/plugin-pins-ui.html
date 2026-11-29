@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x860">
+<!-- HASEC-Mockup „plugin-pins-ui“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+<title>plugin-pins-ui</title>
+</head>
+<body>
+<div style="font-family:system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:18px;width:1164px">
+<div style="font-size:13px;color:var(--muted);margin-bottom:10px">Soll: Plugin-Versionen in der Oberfläche sehen, prüfen und ändern. Schon vorhanden: Reiter Dashboard, Backup, Welten, Plugins, Mods, Admin. Gestrichelt = neu.</div>
+
+<div style="display:flex;gap:6px;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:14px">
+<span style="padding:6px 12px;border:1px solid var(--border);border-radius:6px">Dashboard</span>
+<span style="padding:6px 12px;border:1px solid var(--border);border-radius:6px">Backup</span>
+<span style="padding:6px 12px;border:1px solid var(--border);border-radius:6px">Welten</span>
+<span style="padding:6px 12px;background:var(--accent);color:#fff;border-radius:6px">Plugins</span>
+<span style="padding:6px 12px;border:1px solid var(--border);border-radius:6px">Mods</span>
+<span style="padding:6px 12px;border:1px solid var(--border);border-radius:6px">Admin</span>
+</div>
+
+<div style="border:2px dashed var(--warn);border-radius:8px;padding:10px 14px;margin-bottom:14px;background:var(--surface)">
+<b>neu · Hinweis oben im Dashboard:</b> <span style="color:var(--warn)">2 Plugin-Updates verfügbar</span> (Geyser 2.12.2, PacketEvents 2.14.1) &nbsp;→ <u>Zu Plugin-Versionen</u>
+</div>
+
+<div style="border:2px dashed var(--accent);border-radius:8px;padding:14px;background:var(--surface)">
+<div style="font-size:17px;font-weight:600;margin-bottom:4px">Plugin-Versionen (fest gepinnt) <span style="font-size:12px;color:var(--accent)">neu</span></div>
+<div style="font-size:13px;color:var(--muted);margin-bottom:12px">Jede Datei wird vor der Installation gegen ihren Prüfwert (Hash) geprüft. Den Hash holt das Add-on selbst von der Quelle, du musst nichts eintragen.</div>
+
+<table style="border-collapse:collapse;width:100%;font-size:14px">
+<tr style="text-align:left;color:var(--muted);border-bottom:1px solid var(--border)">
+<th style="padding:6px">Plugin</th><th>Eingebaut (Add-on)</th><th>Installiert</th><th>Neueste gefunden</th><th>Status</th><th>Aktion</th></tr>
+<tr style="border-bottom:1px solid var(--border)">
+<td style="padding:8px"><b>Geyser</b><br><span style="font-size:12px;color:var(--muted)">Bedrock-Brücke</span></td>
+<td>2.12.1</td><td>2.12.1</td><td>2.12.2</td>
+<td style="color:var(--warn)">Update verfügbar</td>
+<td><span style="border:1px solid var(--accent);border-radius:5px;padding:3px 8px">Aktualisieren</span> <span style="border:1px solid var(--border);border-radius:5px;padding:3px 8px">Version wählen ▾</span></td></tr>
+<tr style="border-bottom:1px solid var(--border)">
+<td style="padding:8px"><b>Floodgate</b><br><span style="font-size:12px;color:var(--muted)">Bedrock-Login</span></td>
+<td>2.2.5</td><td>2.2.5</td><td>2.2.5</td>
+<td style="color:var(--ok)">aktuell</td>
+<td><span style="border:1px solid var(--border);border-radius:5px;padding:3px 8px">Version wählen ▾</span></td></tr>
+<tr style="border-bottom:1px solid var(--border)">
+<td style="padding:8px"><b>PacketEvents</b><br><span style="font-size:12px;color:var(--muted)">nur bei aktivem Grim</span></td>
+<td>2.14.0</td><td>2.14.0</td><td>2.14.1</td>
+<td style="color:var(--warn)">Update verfügbar</td>
+<td><span style="border:1px solid var(--accent);border-radius:5px;padding:3px 8px">Aktualisieren</span> <span style="border:1px solid var(--border);border-radius:5px;padding:3px 8px">Version wählen ▾</span></td></tr>
+<tr>
+<td style="padding:8px"><b>Geyser (eigene Wahl)</b></td>
+<td>2.12.1</td><td style="color:var(--warn)">2.12.0 (von dir gewählt)</td><td>–</td>
+<td style="color:var(--muted)">weicht vom Add-on ab</td>
+<td><span style="border:1px solid var(--border);border-radius:5px;padding:3px 8px">Zurück auf Add-on-Stand</span></td></tr>
+</table>
+<div style="font-size:12px;color:var(--muted);margin-top:6px">Letzte Prüfung: heute 15:02 · <span style="border:1px solid var(--border);border-radius:5px;padding:2px 8px;color:var(--fg)">Jetzt prüfen</span> &nbsp; (die letzte Zeile ist nur ein Beispiel für eine eigene Wahl)</div>
+</div>
+
+<div style="border:2px dashed var(--accent);border-radius:8px;padding:14px;margin-top:14px;background:var(--surface)">
+<div style="font-weight:600;margin-bottom:8px">Einstellungen <span style="font-size:12px;color:var(--accent)">neu</span></div>
+<div style="font-size:14px;line-height:1.9">
+Nach neuen Versionen suchen: &nbsp;<span style="border:1px solid var(--border);border-radius:5px;padding:2px 10px">täglich ▾</span> &nbsp;(aus / täglich / wöchentlich)<br>
+Updates automatisch installieren: &nbsp;<span style="border:1px solid var(--border);border-radius:5px;padding:2px 10px">aus ▾</span> &nbsp;(aus / nur Patch-Versionen)<br>
+Vor jedem Update ein Backup anlegen: &nbsp;<span style="color:var(--ok)">☑ an</span><br>
+Änderung wird erst beim nächsten Serverstart wirksam, Neustart-Knopf direkt daneben.
+</div>
+</div>
+
+<div style="margin-top:12px;font-size:13px;color:var(--muted)">Geprüfte Datei, falsch angezeigter Hash oder Quelle offline: Status wird rot mit Klartext („Prüfwert stimmt nicht, nichts installiert“), der Server startet mit der bisherigen Datei weiter.</div>
+</div>
+</body>
+</html>

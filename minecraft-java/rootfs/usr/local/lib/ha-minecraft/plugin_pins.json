@@ -1,0 +1,26 @@
+{
+  "geyser-spigot": {
+    "version": "2.12.1",
+    "build": "1313",
+    "url": "https://download.geysermc.org/v2/projects/geyser/versions/2.12.1/builds/1313/downloads/spigot",
+    "filename": "Geyser-Spigot.jar",
+    "hash_algorithm": "sha256",
+    "hash": "43144c55ba4836e7c1debe1950441b9562800f3d21d77836314879a08c5f9cce"
+  },
+  "floodgate": {
+    "version": "2.2.5",
+    "build": "141",
+    "url": "https://download.geysermc.org/v2/projects/floodgate/versions/2.2.5/builds/141/downloads/spigot",
+    "filename": "floodgate-spigot.jar",
+    "hash_algorithm": "sha256",
+    "hash": "21570aff9ce17d6983928e8552777760e1ede5050026b04c686b0ae112e6fd7e"
+  },
+  "packetevents": {
+    "version": "2.14.0",
+    "build": "modrinth:m78nFxYg",
+    "url": "https://cdn.modrinth.com/data/HYKaKraK/versions/m78nFxYg/packetevents-spigot-2.14.0.jar",
+    "filename": "packetevents-spigot-2.14.0.jar",
+    "hash_algorithm": "sha512",
+    "hash": "18a942cb55f64783a63b28deea2cebbbe782e5d6a1089f6700430e183bfbce0a45398a640ed0dff4361b55190dcf47017f2ca7788f4a5c8c9efad1f549a63fe3"
+  }
+}

@@ -134,12 +134,9 @@ def prepare(data_dir, port, version="LATEST", controlled_start=False):
         if record.get("user_disabled"):
             raise RuntimeError(f"{plugin_id}: vom Nutzer deaktiviert")
         if not plugin_service.inventory(data_dir, plugin_id) and not record.get("pending"):
+            # Kein "latest"-Abruf: die gepinnte JAR kommt aus plugin_pins.ensure_pins (Hashpruefung).
             if not plugin_service.restore(data_dir, plugin_id):
-                reference = plugin_service.resolve_modrinth(slug, version)
-                url, fragment = plugin_service.urllib.parse.urldefrag(reference)
-                sha512 = plugin_service.urllib.parse.parse_qs(fragment)["sha512"][0]
-                plugin_service.stage(data_dir, plugin_service.remote_bytes(url), sha512, url,
-                                     managed=True, expected_id=plugin_id)
+                log(f"{plugin_id}: keine JAR vorhanden (Pin-Download fehlgeschlagen oder offline); Start laeuft ohne weiter")
     if controlled_start:
         plugin_service.apply_pending(data_dir, controlled_start=True)
         configure_geyser_config(data_dir / "plugins/Geyser-Spigot/config.yml", int(port))

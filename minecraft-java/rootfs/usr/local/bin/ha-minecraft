@@ -170,9 +170,7 @@ plugin_preset_urls() {
     MANUAL|NONE|"")
       ;;
     BEDROCK_GEYSER)
-      printf '%s\n%s\n' \
-        "geyser" \
-        "floodgate"
+      # Geyser/Floodgate kommen gepinnt aus plugin_pins.py, nicht ueber Modrinth.
       ;;
     TPA_ESSENTIALSX)
       printf 'essentialsx\n'
@@ -187,11 +185,9 @@ plugin_preset_urls() {
       printf 'bluemap\n'
       ;;
     FAMILY_STARTER)
-      printf '%s\n%s\n%s\n%s\n' \
+      printf '%s\n%s\n' \
         "essentialsx" \
-        "luckperms" \
-        "geyser" \
-        "floodgate"
+        "luckperms"
       ;;
     *)
       fail "Unknown plugin_preset: ${preset}"
@@ -222,12 +218,12 @@ build_plugin_list() {
       # stderr is captured: one short line instead of a full Python traceback.
       url="$(resolve_modrinth_plugin_url "${slug}" "${version}" 2>&1)" || {
         resolve_err="$(printf '%s
-      url="$(printf '%s
-' "${url}" | tail -n 1)"
 ' "${url}" | tail -n 1 | cut -c1-200)"
         log "plugins" "Could not resolve Modrinth plugin '${slug}' for ${version}; skipping${resolve_err:+ (${resolve_err})}" >&2
         continue
       }
+      url="$(printf '%s
+' "${url}" | tail -n 1)"
       printf '%s\n' "${url}"
     fi
   done <<< "${raw_entries}"
@@ -583,11 +579,11 @@ load_options() {
   MEMORY_MAX="$(opt memory_max 6G)"
   ENABLE_RCON="$(bool_opt enable_rcon false)"
   RCON_PASSWORD="$(opt rcon_password '')"
-  LOG_FILTER_CONSOLE_NOISE="$(bool_opt log_filter_console_noise true)"
   RCON_PORT="$(opt rcon_port 25575)"
   RCON_MESSAGE_STOP_ANNOUNCEMENT="$(bool_opt rcon_message_stop_announcement true)"
   RCON_MESSAGE_STOP_SAVE="$(bool_opt rcon_message_stop_save true)"
   RCON_MESSAGE_BACKUP_SAVE="$(bool_opt rcon_message_backup_save true)"
+  LOG_FILTER_CONSOLE_NOISE="$(bool_opt log_filter_console_noise true)"
   SERVER_PORT="$(opt server_port 25565)"
   BACKUP_INTERVAL_HOURS="$(opt backup_interval_hours 6)"
   BACKUP_RETENTION_DAYS="$(opt backup_retention_days 14)"
@@ -716,6 +712,21 @@ configure_server_environment() {
   log "init" "Java heap: Xms=${MEMORY_INITIAL}, Xmx=${MEMORY_MAX}"
 }
 
+prepare_plugin_pins() {
+  [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
+  # Bedrock: dieselbe Bedingung wie prepare_bedrock_support (nur BEDROCK_ENABLED). Presets allein
+  # installieren nichts: sonst wuerde "bedrock.py disable" die JARs bei jedem Start wieder verschieben.
+  local want_bedrock="${BEDROCK_ENABLED}" want_grim="FALSE"
+  if [[ "${BEDROCK_ENABLED}" != "TRUE" && ( "${PLUGIN_PRESET}" == "BEDROCK_GEYSER" || "${PLUGIN_PRESET}" == "FAMILY_STARTER" ) ]]; then
+    log "plugins" "Preset ${PLUGIN_PRESET} installs no Geyser/Floodgate while bedrock_enabled is off"
+  fi
+  # Grim: Rueckfall aus den Optionen; plugin_pins.py bevorzugt effective_anticheat_config (Profil off => aus).
+  [[ "${SECURITY_ENABLED}" == "TRUE" && "${GRIM_ENABLED}" == "TRUE" ]] && want_grim="TRUE"
+  python3 "${LIB_DIR}/plugin_pins.py" ensure --data-dir "${MC_DATA_DIR}" \
+    --bedrock "${want_bedrock}" --grim "${want_grim}" --options-file "${OPTIONS_FILE}" \
+    || log "plugins" "Plugin pins could not be applied; continuing"
+}
+
 prepare_bedrock_support() {
   if [[ "${BEDROCK_ENABLED}" == "TRUE" ]]; then
     if [[ "${SERVER_TYPE}" == "VANILLA" ]]; then
@@ -743,6 +754,7 @@ prepare_security_support() {
       log "security" "Security preparation failed; continuing with last known server state"
       return 0
     }
+  log "security" "Security prepared (status: ${SECURITY_STATUS_FILE})"
 }
 
 prepare_connection_throttle() {
@@ -755,7 +767,6 @@ import security
 security.configure_connection_throttle(sys.argv[2], sys.argv[3] == "TRUE")
 print("[security] Connection throttle prepared")
 PY
-  log "security" "Security prepared (status: ${SECURITY_STATUS_FILE})"
 }
 
 schedule_bedrock_post_start_check() {
@@ -909,6 +920,16 @@ write_runtime_world() {
   mv "${marker}.tmp" "${marker}"
 }
 
+# Forward the server console to the add-on log. Only this forwarding is filtered
+# (RCON poll noise); the server still writes logs/latest.log unchanged. $! is the /start PID.
+start_console_forwarding() {
+  if [[ "${LOG_FILTER_CONSOLE_NOISE}" == "TRUE" ]]; then
+    /start > >(python3 -u "${LIB_DIR}/console_filter.py" TRUE) 2>&1 &
+  else
+    /start &
+  fi
+}
+
 start_server() {
   with_world_operation_lock start_server_locked
 }
@@ -920,16 +941,6 @@ start_server_locked() {
     else
       log "control" "Minecraft server process is already active"
     fi
-# Forward the server console to the add-on log. Only this forwarding is filtered
-# (RCON poll noise); the server still writes logs/latest.log unchanged. $! is the /start PID.
-start_console_forwarding() {
-  if [[ "${LOG_FILTER_CONSOLE_NOISE}" == "TRUE" ]]; then
-    /start > >(python3 -u "${LIB_DIR}/console_filter.py" TRUE) 2>&1 &
-  else
-    /start &
-  fi
-}
-
     return 0
   fi
 
@@ -948,6 +959,7 @@ start_console_forwarding() {
   if [[ "${SERVER_TYPE}" != "VANILLA" ]]; then
     printf '%s\n' "${PLUGIN_REQUESTS:-}" | python3 "${LIB_DIR}/plugin_service.py" start --data-dir "${MC_DATA_DIR}" --version "${MINECRAFT_VERSION}" || return 1
   fi
+  prepare_plugin_pins
   prepare_connection_throttle
   prepare_bedrock_support
   prepare_security_support

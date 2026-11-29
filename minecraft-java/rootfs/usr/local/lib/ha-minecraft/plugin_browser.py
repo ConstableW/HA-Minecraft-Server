@@ -45,6 +45,7 @@ WORLD_MANAGER_MODULE = Path(os.environ.get("MINECRAFT_WORLD_MANAGER_MODULE", "/u
 CHALLENGE_MODULE = Path(os.environ.get("MINECRAFT_CHALLENGE_MODULE", "/usr/local/lib/ha-minecraft/challenge_machine.py"))
 PERMISSIONS_MODULE = Path(os.environ.get("MINECRAFT_PERMISSIONS_MODULE", "/usr/local/lib/ha-minecraft/permissions_manager.py"))
 CHALLENGE_API_MODULE = Path(os.environ.get("MINECRAFT_CHALLENGE_API_MODULE", "/usr/local/lib/ha-minecraft/challenge_api.py"))
+PLUGIN_PINS_MODULE = Path(os.environ.get("MINECRAFT_PLUGIN_PINS_MODULE", str(Path(__file__).with_name("plugin_pins.py"))))
 COMMAND_DIR = Path(os.environ.get("MINECRAFT_COMMAND_DIR", "/tmp/ha-minecraft-commands"))
 STATE_FILE = Path(os.environ.get("MINECRAFT_CONTROL_STATE_FILE", "/tmp/ha-minecraft-control-state"))
 PENDING_SLOT_FILE = Path(os.environ.get("MINECRAFT_PENDING_SLOT_FILE", "/tmp/ha-minecraft-pending-slot"))
@@ -133,8 +134,8 @@ BOOL_FIELDS = {
     "rcon_message_stop_announcement",
     "rcon_message_stop_save",
     "rcon_message_backup_save",
-    "enable_auto_backup",
     "log_filter_console_noise",
+    "enable_auto_backup",
     "backup_on_shutdown",
     "backup_on_world_switch",
     "backup_on_start",
@@ -218,8 +219,8 @@ CONFIG_FORM_FIELDS = [
     "rcon_message_stop_announcement",
     "rcon_message_stop_save",
     "rcon_message_backup_save",
-    "enable_auto_backup",
     "log_filter_console_noise",
+    "enable_auto_backup",
     "backup_on_shutdown",
     "backup_on_world_switch",
     "backup_on_start",
@@ -276,8 +277,8 @@ ADMIN_CONFIG_GROUPS = (
         'rcon_message_stop_announcement',
         'rcon_message_stop_save',
         'rcon_message_backup_save',
-    )),
         'log_filter_console_noise',
+    )),
     ('Sicherheit', 'anti-xray', 'Anti-Xray', (
         'security_enabled',
         'anti_xray_enabled',
@@ -415,6 +416,21 @@ def load_permissions_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_PLUGIN_PINS_CACHE = {}
+_PLUGIN_PINS_LOCK = threading.Lock()
+
+
+def load_plugin_pins_module():
+    # Einmal laden: Sperren und Hintergrundpruefung im Modul muessen ueber Seitenaufrufe bestehen bleiben.
+    with _PLUGIN_PINS_LOCK:
+        if "module" not in _PLUGIN_PINS_CACHE:
+            spec = importlib.util.spec_from_file_location("plugin_pins", PLUGIN_PINS_MODULE)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _PLUGIN_PINS_CACHE["module"] = module
+    return _PLUGIN_PINS_CACHE["module"]
 
 
 def load_options():
@@ -1650,6 +1666,7 @@ def render_config_panel(options, admin_gate=""):
         'rcon_message_stop_announcement': checkbox_input(options, "rcon_message_stop_announcement", "RCON Stop-Ansage senden"),
         'rcon_message_stop_save': checkbox_input(options, "rcon_message_stop_save", "RCON save-all beim Stop ausfuehren"),
         'rcon_message_backup_save': checkbox_input(options, "rcon_message_backup_save", "RCON save-all/save-off fuer Backups ausfuehren"),
+        'log_filter_console_noise': checkbox_input(options, "log_filter_console_noise", "RCON-Rauschen im Addon-Log ausblenden"),
         'security_enabled': checkbox_input(options, "security_enabled", "Security Center aktivieren"),
         'anti_xray_enabled': checkbox_input(options, "anti_xray_enabled", "Paper Anti-Xray verwalten"),
         'anti_xray_engine_mode': select_input(options, "anti_xray_engine_mode", "Anti-Xray Engine-Modus", ["1", "2", "3"]),
@@ -1666,7 +1683,6 @@ def render_config_panel(options, admin_gate=""):
         'grim_public_alert_interval': text_input(options, "grim_public_alert_interval", "Meldungsintervall", "number"),
         'grim_kick_enabled': checkbox_input(options, "grim_kick_enabled", "Automatischen Kick im Preset verwenden"),
         'grim_kick_threshold': text_input(options, "grim_kick_threshold", "Kick ab VL", "number"),
-        'log_filter_console_noise': checkbox_input(options, "log_filter_console_noise", "RCON-Rauschen im Addon-Log ausblenden"),
         'grim_event_log_enabled': checkbox_input(options, "grim_event_log_enabled", "Security-Ereignisse speichern"),
         'grim_event_log_max_entries': text_input(options, "grim_event_log_max_entries", "Eventlog Eintraege", "number"),
         'xray_suspicion_enabled': checkbox_input(options, "xray_suspicion_enabled", "Xray-Verdachtsscore aktivieren"),
@@ -2141,6 +2157,126 @@ def render_playit_panel(options, status, is_admin=False):
       <form method="post" action="./playit_action?action=stop"><input type="hidden" name="return_tab" value="dashboard"><button class="danger" type="submit">playit Stop</button></form>
     </div>
     <p class="hint">{html.escape(mode_hint)}</p>
+  </div>"""
+
+
+def plugin_pins_active(options):
+    """Dieselben Bedingungen wie beim Start, einschliesslich Anticheat-Profil und Servertyp."""
+    supported = str(options.get("server_type", "PAPER")).upper() in {"PAPER", "PURPUR"}
+    try:
+        effective = load_security_module().effective_anticheat_config(options)
+    except ValueError:
+        effective = options  # Gleicher Options-Rueckfall wie resolve_grim.
+    return {
+        "bedrock": supported and bool(options.get("bedrock_enabled")),
+        "grim": supported and bool(effective.get("security_enabled")) and bool(effective.get("grim_enabled", True)),
+    }
+
+
+def start_plugin_pins_check(pins):
+    """Faellige Versionspruefung im Hintergrund anstossen (nie blockierend, nur mit vorhandenem Datenverzeichnis)."""
+    try:
+        if DATA_DIR.is_dir():
+            pins.maybe_start_background_check(DATA_DIR)
+    except Exception:
+        pass
+
+
+def render_plugin_pins_banner(options):
+    """Dashboard-Hinweisband; nur sichtbar, wenn Updates da sind."""
+    try:
+        pins = load_plugin_pins_module()
+        start_plugin_pins_check(pins)
+        rows = pins.pending_updates(pins.status_rows(DATA_DIR), plugin_pins_active(options))
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    names = ", ".join(f"{row['label']} {row['latest_version']}" for row in rows)
+    noun = "Plugin-Update verfügbar" if len(rows) == 1 else "Plugin-Updates verfügbar"
+    return (
+        "<div class='panel pins-banner'>"
+        f"<span class='pending'>{len(rows)} {noun}</span> ({html.escape(names)}) "
+        "&nbsp;→ <a href='./?tab=plugins' style='color:#9cc9ef'>Zu Plugin-Versionen</a></div>"
+    )
+
+
+def render_plugin_pins_panel(options, is_admin=False, restart_form=""):
+    """Reiter Plugins: Block „Plugin-Versionen (fest gepinnt)“ und Einstellungen."""
+    pins = load_plugin_pins_module()
+    start_plugin_pins_check(pins)
+    rows = pins.status_rows(DATA_DIR)
+    settings = pins.load_settings(DATA_DIR)
+    cache = pins.load_check(DATA_DIR)
+    disabled = "" if is_admin else " disabled"
+    esc = html.escape
+    classes = {"ok": "good", "update": "pending", "differs": "muted", "error": "bad", "unchecked": "muted"}
+    body = []
+    for row in rows:
+        pid = esc(row["id"], quote=True)
+        status_html = f"<span class='{classes.get(row['status'], 'muted')}'>{esc(row['status_text'])}</span>"
+        if row["status"] == "differs" and row["update"]:
+            status_html += "<br><span class='pending'>Update verfügbar</span>"
+        installed = esc(row["installed"])
+        if row["chosen"]:
+            installed = f"<span class='pending'>{installed}</span>"
+        actions = []
+        if row["update"]:
+            actions.append(
+                f"<form method='post' action='./plugin_pins_action?action=update'><input type='hidden' name='plugin' value='{pid}'>"
+                f"<button type='submit'{disabled}>Aktualisieren</button></form>"
+            )
+        if row["versions"]:
+            choices = "".join(
+                f"<option value='{esc(version, quote=True)}'{' selected' if version == row['target'] else ''}>{esc(version)}</option>"
+                for version in row["versions"]
+            )
+            actions.append(
+                "<details class='pins-choose'><summary class='button ghost'>Version wählen ▾</summary>"
+                f"<form method='post' action='./plugin_pins_action?action=select'><input type='hidden' name='plugin' value='{pid}'>"
+                f"<select name='version'{disabled}>{choices}</select><button type='submit'{disabled}>Wählen</button></form></details>"
+            )
+        if row["chosen"]:
+            actions.append(
+                f"<form method='post' action='./plugin_pins_action?action=reset'><input type='hidden' name='plugin' value='{pid}'>"
+                f"<button class='ghost' type='submit'{disabled}>Zurück auf Add-on-Stand</button></form>"
+            )
+        body.append(
+            f"<tr><td><b>{esc(row['label'])}</b><br><span class='muted' style='font-size:12px'>{esc(row['subtitle'])}</span></td>"
+            f"<td>{esc(row['builtin'])}</td><td>{installed}</td><td>{esc(row['latest'])}</td>"
+            f"<td>{status_html}</td><td>{' '.join(actions)}</td></tr>"
+        )
+
+    def option(value, label, current):
+        return f"<option value='{value}'{' selected' if value == current else ''}>{label}</option>"
+
+    interval = "".join(
+        option(value, label, settings["check_interval"])
+        for value, label in (("off", "aus"), ("daily", "täglich"), ("weekly", "wöchentlich"))
+    )
+    auto = "".join(option(value, label, settings["auto_update"]) for value, label in (("off", "aus"), ("patch", "nur Patch-Versionen")))
+    backup_checked = " checked" if settings["backup_before_update"] else ""
+    submit = "this.form.submit()"
+    return f"""
+  <div class="panel pins-panel">
+    <h2>Plugin-Versionen (fest gepinnt)</h2>
+    <div class="muted" style="margin-bottom:12px">Jede Datei wird vor der Installation gegen ihren Prüfwert (Hash) geprüft. Den Hash holt das Add-on selbst von der Quelle, du musst nichts eintragen.</div>
+    <table>
+      <thead><tr><th>Plugin</th><th>Eingebaut (Add-on)</th><th>Installiert</th><th>Neueste gefunden</th><th>Status</th><th>Aktion</th></tr></thead>
+      <tbody>{''.join(body)}</tbody>
+    </table>
+    <div class="pins-note">Letzte Prüfung: {esc(pins.format_check_time(cache.get('checked_at')))} ·
+      <form method="post" action="./plugin_pins_action?action=check"><button class="ghost" type="submit"{disabled}>Jetzt prüfen</button></form></div>
+  </div>
+  <div class="panel pins-panel">
+    <h3>Einstellungen</h3>
+    <form method="post" action="./plugin_pins_action?action=settings" class="pins-settings">
+      <div>Nach neuen Versionen suchen: <select name="check_interval" onchange="{submit}"{disabled}>{interval}</select></div>
+      <div>Updates automatisch installieren: <select name="auto_update" onchange="{submit}"{disabled}>{auto}</select></div>
+      <div><label class="check"><input type="checkbox" name="backup_before_update" value="true"{backup_checked} onchange="{submit}"{disabled}> Vor jedem Update ein Backup anlegen</label></div>
+      <noscript><button type="submit"{disabled}>Speichern</button></noscript>
+    </form>
+    <div class="hint">Änderung wird erst beim nächsten Serverstart wirksam. {restart_form}</div>
   </div>"""
 
 
@@ -3692,6 +3828,10 @@ class PluginBrowser(BaseHTTPRequestHandler):
             params = parse_qs(parsed.query)
             self.playit_action(params.get("action", [""])[0])
             return
+        if parsed.path == "/plugin_pins_action":
+            params = parse_qs(parsed.query)
+            self.plugin_pins_action(params.get("action", [""])[0])
+            return
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def handle_security_page_action(self, action):
@@ -4090,9 +4230,11 @@ class PluginBrowser(BaseHTTPRequestHandler):
     {f"<div class='hint'>Neustart und Weltwechsel sind gesperrt, solange {players_online} Spieler online sind.</div>" if disruptive_disabled else ""}
   </div>"""
         if tab in {"plugins", "mods"}:
+            pins_panel = render_plugin_pins_panel(options, is_admin, restart_form) if tab == "plugins" else ""
             jar_panel = f"""
   <h1>JAR Explorer</h1>
   <div class="tabs">{tabs}</div>
+  {pins_panel}
   <div class="panel">
     <div><strong>Ordner:</strong> <code>{html.escape(str(root))}</code></div>
     {f"<div class='message'>{html.escape(message)}</div>" if message else ""}
@@ -4110,6 +4252,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
         # Render only the selected tab; inactive panels may perform expensive I/O.
         if tab == "dashboard":
             tab_content = f"""
+  {render_plugin_pins_banner(options)}
   {status_panel}
   {control_panel}
   {render_security_panel(options, status, False)}
@@ -4210,6 +4353,13 @@ class PluginBrowser(BaseHTTPRequestHandler):
     .pending {{ color: #ffd080; }}
     .muted {{ color: #aaa; }}
     .hint {{ color: #ffd080; margin-top: 10px; }}
+    .bad {{ color: #ff8787; }}
+    .ghost {{ background: transparent; border: 1px solid #555; }}
+    .pins-banner {{ border-color: #8a5d1d; }}
+    .pins-note {{ color: #aaa; font-size: 12px; margin-top: 6px; }}
+    .pins-settings {{ display: block; line-height: 2; }}
+    details.pins-choose {{ display: inline-block; vertical-align: top; }}
+    details.pins-choose summary {{ list-style: none; cursor: pointer; display: inline-block; }}
     code {{ background: #090909; padding: 2px 5px; border-radius: 4px; }}
     .mobile-worlds {{ display: none; }}
     @media (max-width: 760px) {{
@@ -4360,6 +4510,45 @@ class PluginBrowser(BaseHTTPRequestHandler):
                 render_action_result("Unbekannte Spieler-Aktion.")
         except Exception as exc:
             render_action_result(f"Spieler-Aktion fehlgeschlagen: {exc}")
+
+    def plugin_pins_action(self, action):
+        """Schreibende Wege der Plugin-Versionen: nur Admin; Wahl wirkt beim naechsten Serverstart."""
+        options = load_options()
+        if not self.is_admin(options):
+            self.render_index("Plugin-Versionen ändern ist nur im Adminmodus verfügbar.", tab="plugins")
+            return
+        form = parse_urlencoded_form(self)
+        if form is None:
+            return
+        pins = load_plugin_pins_module()
+        plugin = str(form.get("plugin") or "")
+        label = pins.META.get(plugin, {}).get("label", plugin)
+        try:
+            if action == "check":
+                result = pins.run_check(DATA_DIR)
+                failed = [pins.META[pid]["label"] for pid, record in result["plugins"].items() if not record.get("ok")]
+                message = "Prüfung abgeschlossen." if not failed else "Prüfung abgeschlossen, Fehler bei: " + ", ".join(failed)
+            elif action == "select":
+                entry = pins.choose_version(DATA_DIR, plugin, str(form.get("version") or ""))
+                message = f"{label} {entry['version']} gewählt, wird beim nächsten Serverstart installiert."
+            elif action == "update":
+                entry = pins.update_to_latest(DATA_DIR, plugin)
+                message = f"{label} {entry['version']} vorgemerkt, wird beim nächsten Serverstart installiert."
+            elif action == "reset":
+                pins.reset_override(DATA_DIR, plugin)
+                message = f"{label} ist zurück auf dem Add-on-Stand, wirksam beim nächsten Serverstart."
+            elif action == "settings":
+                pins.save_settings(DATA_DIR, {
+                    "check_interval": str(form.get("check_interval") or ""),
+                    "auto_update": str(form.get("auto_update") or ""),
+                    "backup_before_update": form.get("backup_before_update") == "true",
+                })
+                message = "Einstellungen gespeichert."
+            else:
+                message = "Unbekannte Aktion."
+        except (ValueError, OSError) as exc:
+            message = f"Plugin-Versionen: Aktion fehlgeschlagen ({exc})"
+        self.render_index(message, tab="plugins")
 
     def challenge_action(self, action):
         options = load_options()
