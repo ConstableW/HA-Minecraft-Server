@@ -155,6 +155,7 @@ PACKAGED_DEFAULTS = {
     "bedrock_enabled": False,
     "bedrock_port": 19132,
     "security_enabled": True,
+    "anticheat_profile": "balanced",
     "anti_xray_enabled": True,
     "anti_xray_engine_mode": 2,
     "anti_xray_manage_defaults": True,
@@ -168,7 +169,7 @@ PACKAGED_DEFAULTS = {
     "grim_public_alerts": True,
     "grim_public_alert_threshold": 8,
     "grim_public_alert_interval": 8,
-    "grim_kick_enabled": True,
+    "grim_kick_enabled": False,
     "grim_kick_threshold": 15,
     "grim_event_log_enabled": True,
     "grim_event_log_max_entries": 500,
@@ -241,6 +242,7 @@ SUPERVISOR_OVERRIDE_KEYS = {
     "bedrock_enabled",
     "bedrock_port",
     "security_enabled",
+    "anticheat_profile",
     "anti_xray_enabled",
     "anti_xray_engine_mode",
     "anti_xray_manage_defaults",
@@ -288,6 +290,7 @@ def merge_supervisor_overrides(supervisor, persistent):
     for key in SUPERVISOR_OVERRIDE_KEYS:
         if key in supervisor and supervisor[key] is not None:
             effective[key] = supervisor[key]
+    validate_options(effective)
     return effective
 
 
@@ -298,7 +301,13 @@ def clean_values(data):
 def with_packaged_defaults(data):
     effective = PACKAGED_DEFAULTS.copy()
     effective.update(clean_values(data))
+    validate_options(effective)
     return effective
+
+
+def validate_options(options):
+    if options.get("anticheat_profile", "balanced") not in {"off", "balanced", "strict"}:
+        raise ValueError("anticheat_profile must be off, balanced or strict")
 
 
 def options_equal(left, right):

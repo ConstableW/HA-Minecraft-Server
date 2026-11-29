@@ -7,6 +7,7 @@ LIB_DIR="${HA_MINECRAFT_LIB_DIR:-/usr/local/lib/ha-minecraft}"
 # shellcheck source=/usr/local/lib/ha-minecraft/backup.sh
 . "${LIB_DIR}/backup.sh"
 
+PLUGIN_ENV_REQUESTS="${PLUGINS:-}"
 SERVER_PID=""
 BACKUP_LOOP_PID=""
 AUTOPAUSE_PID=""
@@ -167,8 +168,8 @@ plugin_preset_urls() {
       ;;
     BEDROCK_GEYSER)
       printf '%s\n%s\n' \
-        "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot" \
-        "https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest/downloads/spigot"
+        "geyser" \
+        "floodgate"
       ;;
     TPA_ESSENTIALSX)
       printf 'essentialsx\n'
@@ -186,8 +187,8 @@ plugin_preset_urls() {
       printf '%s\n%s\n%s\n%s\n' \
         "essentialsx" \
         "luckperms" \
-        "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot" \
-        "https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest/downloads/spigot"
+        "geyser" \
+        "floodgate"
       ;;
     *)
       fail "Unknown plugin_preset: ${preset}"
@@ -196,21 +197,7 @@ plugin_preset_urls() {
 }
 
 resolve_modrinth_plugin_url() {
-  local slug="$1"
-  local version="$2"
-  local api_url encoded_versions result
-
-  encoded_versions="$(jq -rn --arg v "${version}" '$v | @uri')"
-  api_url="https://api.modrinth.com/v2/project/${slug}/version?loaders=%5B%22paper%22,%22spigot%22,%22bukkit%22%5D&game_versions=%5B%22${encoded_versions}%22%5D"
-  result="$(curl -fsSL "${api_url}" | jq -r 'if type == "array" and length > 0 then (.[0].files // [])[] | select(.primary == true) | .url else empty end' | head -n 1)"
-
-  if [[ -z "${result}" || "${result}" == "null" ]]; then
-    api_url="https://api.modrinth.com/v2/project/${slug}/version?loaders=%5B%22paper%22,%22spigot%22,%22bukkit%22%5D"
-    result="$(curl -fsSL "${api_url}" | jq -r 'if type == "array" and length > 0 then (.[0].files // [])[] | select(.primary == true) | .url else empty end' | head -n 1)"
-  fi
-
-  [[ -n "${result}" && "${result}" != "null" ]] || return 1
-  printf '%s\n' "${result}"
+  python3 "${LIB_DIR}/plugin_service.py" resolve --slug "$1" --version "$2"
 }
 
 build_plugin_list() {
@@ -673,7 +660,10 @@ configure_server_environment() {
   else
     prepare_luckperms_storage_config
     prepare_tab_title_config
-    export PLUGINS="$(build_plugin_list "${PLUGIN_PRESET}" "$(combine_lines "$(opt modrinth_plugins '')" "$(managed_plugin_slugs)")" "$(opt plugin_urls '')" "${MINECRAFT_VERSION}")"
+    # /start must never download a second, unchecked copy.
+    PLUGIN_REQUESTS="$(build_plugin_list "${PLUGIN_PRESET}" "$(combine_lines "$(opt modrinth_plugins '')" "$(managed_plugin_slugs)")" "$(opt plugin_urls '')" "${MINECRAFT_VERSION}")"
+    PLUGIN_REQUESTS="$(combine_lines "${PLUGIN_REQUESTS}" "${PLUGIN_ENV_REQUESTS}")"
+    export PLUGINS=""
     export REMOVE_OLD_MODS="$(bool_opt remove_old_plugins false)"
   fi
   export ENFORCE_WHITELIST="$(bool_opt enforce_whitelist false)"
@@ -696,6 +686,9 @@ configure_server_environment() {
     export RUNTIME_WORLD_LEVEL=""
   fi
 
+  if [[ "${SERVER_TYPE}" == "VANILLA" ]]; then
+    prepare_vanilla_hardening || return 1
+  fi
   log "init" "Using server type ${SERVER_TYPE}"
   log "init" "Using Minecraft version ${MINECRAFT_VERSION}"
   log "init" "Using active world ${ACTIVE_WORLD_ID}: ${LEVEL_NAME} (${ACTIVE_WORLD_SOURCE})"
@@ -709,12 +702,12 @@ prepare_bedrock_support() {
     if [[ "${SERVER_TYPE}" == "VANILLA" ]]; then
       fail "bedrock_enabled requires PAPER or PURPUR because Geyser-Spigot and Floodgate are plugins"
     fi
-    python3 "${LIB_DIR}/bedrock.py" prepare \
+    python3 "${LIB_DIR}/bedrock.py" prepare --controlled-start --minecraft-version "${MINECRAFT_VERSION}" \
       --data-dir "${MC_DATA_DIR}" \
       --port "${BEDROCK_PORT}" \
       --status-file "${BEDROCK_STATUS_FILE}"
   else
-    python3 "${LIB_DIR}/bedrock.py" disable \
+    python3 "${LIB_DIR}/bedrock.py" disable --controlled-start \
       --data-dir "${MC_DATA_DIR}" \
       --status-file "${BEDROCK_STATUS_FILE}" || true
   fi
@@ -724,7 +717,7 @@ prepare_security_support() {
   if [[ "${SERVER_TYPE}" == "VANILLA" && "${SECURITY_ENABLED}" == "TRUE" && "${GRIM_ENABLED}" == "TRUE" ]]; then
     log "security" "Grim requires PAPER or PURPUR; Grim will remain inactive for VANILLA"
   fi
-  python3 "${LIB_DIR}/security.py" prepare \
+  python3 "${LIB_DIR}/security.py" prepare --controlled-start \
     --data-dir "${MC_DATA_DIR}" \
     --options-file "${OPTIONS_FILE}" \
     --status-file "${SECURITY_STATUS_FILE}" || {
@@ -735,43 +728,13 @@ prepare_security_support() {
 
 prepare_connection_throttle() {
   [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
-  local message
-  if message="$(python3 - "${MC_DATA_DIR}/bukkit.yml" <<'PY'
+  python3 - "${LIB_DIR}" "${MC_DATA_DIR}" "${BEDROCK_ENABLED}" <<'PY'
+import json
 import sys
-from pathlib import Path
-
-import yaml
-
-path = Path(sys.argv[1])
-data = {}
-if path.is_file():
-    try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        data = loaded if isinstance(loaded, dict) else {}
-    except Exception as exc:
-        print(f"Could not read bukkit.yml for connection-throttle fix: {exc}")
-        sys.exit(0)
-
-settings = data.get("settings")
-if not isinstance(settings, dict):
-    settings = {}
-    data["settings"] = settings
-
-previous = settings.get("connection-throttle")
-if str(previous) == "-1":
-    sys.exit(0)
-
-settings["connection-throttle"] = -1
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(yaml.safe_dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False), encoding="utf-8")
-print(f"Set bukkit.yml settings.connection-throttle from {previous if previous is not None else 'unset'} to -1")
+sys.path.insert(0, sys.argv[1])
+import security
+print(json.dumps(security.configure_connection_throttle(sys.argv[2], sys.argv[3] == "TRUE")))
 PY
-)"; then
-    [[ -n "${message}" ]] && log "init" "${message}"
-    return 0
-  else
-    log "init" "Could not update bukkit.yml connection-throttle; continuing"
-  fi
 }
 
 schedule_bedrock_post_start_check() {
@@ -951,6 +914,9 @@ start_server_locked() {
   fi
 
   log "init" "Starting Minecraft server"
+  if [[ "${SERVER_TYPE}" != "VANILLA" ]]; then
+    printf '%s\n' "${PLUGIN_REQUESTS:-}" | python3 "${LIB_DIR}/plugin_service.py" start --data-dir "${MC_DATA_DIR}" --version "${MINECRAFT_VERSION}" || return 1
+  fi
   prepare_connection_throttle
   prepare_bedrock_support
   prepare_security_support
