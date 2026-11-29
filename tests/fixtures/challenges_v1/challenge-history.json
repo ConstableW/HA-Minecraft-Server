@@ -1,0 +1,14 @@
+{
+  "completed": [
+    {
+      "archived_at": "2026-11-10T20:00:00Z",
+      "challenge_id": "altlast",
+      "final_progress": {"profile_bea": {"progress": {"done": {"completed": true, "current": 1, "target": 1}}, "status": "completed"}},
+      "name": "Altlast",
+      "status": "completed",
+      "winner_profile_id": "profile_bea",
+      "winner_profile_ids": ["profile_bea"]
+    }
+  ],
+  "version": 1
+}

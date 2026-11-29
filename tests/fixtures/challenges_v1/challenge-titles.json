@@ -1,0 +1,7 @@
+{
+  "rotations": [
+    {"challenge_id": "altlast", "new_profile_id": "profile_bea", "previous_profile_id": null, "timestamp": "2026-11-10T20:00:00Z", "title": "Altmeister"}
+  ],
+  "titles": {"Altmeister": "profile_bea"},
+  "version": 1
+}
