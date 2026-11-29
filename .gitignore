@@ -22,3 +22,6 @@ graphify-out/.graphify_*
 graphify-out/*
 !graphify-out/graph.json
 !graphify-out/GRAPH_REPORT.md
+
+# Screenshots/Eingaben des Owners (nicht ins oeffentliche Repo)
+docs/artefakte/userinputs/

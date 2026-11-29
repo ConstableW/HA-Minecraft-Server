@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- Reduce add-on log noise with the console noise filter enabled by default, a 20-second Challenge tick, and a shared player-list snapshot valid for 15 seconds.
+- Harden RCON with sentinel packets for complete responses, no command resend after sending has begun, and locked connection closing.
+- Reduce Home Assistant Recorder load with rounded latency values, sorted player samples, and fewer status attributes. Update the HA sensor script in `/config` together with the package.
+- Pin Geyser 2.12.1, Floodgate 2.2.5, and PacketEvents 2.14.0, and display pinned plugin versions and update controls in Ingress.
+- Add Anticheat stages 2/3 backend context checks, learning phase, and Grim runtime diagnostics. Kicks remain blocked without the required confirmed Bridge context events.
+- Include operators in new Challenges by default; explicit exclusions remain supported.
+
 ## 0.7.16
 
 - Disable TAB's belowname objective to avoid rendering unresolved PlaceholderAPI text under player names.
