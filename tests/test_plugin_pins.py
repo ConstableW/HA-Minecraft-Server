@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests fuer plugin_pins.py: Hashpruefung, Austausch alter JARs, Bedingungen, offline. Kein Netz."""
 import hashlib
+from plugin_jar_fixtures import jar_bytes
 import importlib.util
 import io
 import json
@@ -24,7 +25,7 @@ _spec.loader.exec_module(pins)
 
 def make_pins():
     """Test-Tabelle mit eigenen Inhalten und Hashes (gleiche Struktur wie PINS)."""
-    contents = {"geyser-spigot": b"GEYSER-NEW", "floodgate": b"FLOOD-NEW", "packetevents": b"PE-NEW"}
+    contents = {"geyser-spigot": jar_bytes("Geyser-Spigot", "2.12.1"), "floodgate": jar_bytes("floodgate", "2.2.5"), "packetevents": jar_bytes("packetevents", "2.14.0")}
     table = []
     for pin in pins.PINS:
         entry = dict(pin)
@@ -79,9 +80,9 @@ class PluginPinTests(unittest.TestCase):
     def test_installs_all_when_bedrock_and_grim(self):
         result = self.run_pins(FakeFetch(self.bodies), bedrock=True, grim=True)
         self.assertEqual(set(result.values()), {"installed"})
-        self.assertEqual((self.plugins / "Geyser-Spigot.jar").read_bytes(), b"GEYSER-NEW")
-        self.assertEqual((self.plugins / "floodgate-spigot.jar").read_bytes(), b"FLOOD-NEW")
-        self.assertEqual((self.plugins / "packetevents-spigot-2.14.0.jar").read_bytes(), b"PE-NEW")
+        self.assertEqual((self.plugins / "Geyser-Spigot.jar").read_bytes(), jar_bytes("Geyser-Spigot", "2.12.1"))
+        self.assertEqual((self.plugins / "floodgate-spigot.jar").read_bytes(), jar_bytes("floodgate", "2.2.5"))
+        self.assertEqual((self.plugins / "packetevents-spigot-2.14.0.jar").read_bytes(), jar_bytes("packetevents", "2.14.0"))
         self.assertEqual(len(self.names()), 3)  # keine Temp-Dateien
 
     def test_hash_mismatch_not_installed_and_logged(self):
@@ -98,35 +99,35 @@ class PluginPinTests(unittest.TestCase):
 
     def test_hash_mismatch_keeps_old_jar(self):
         old = self.plugins / "Geyser-Spigot-2.11.0.jar"
-        old.write_bytes(b"OLD")
+        old.write_bytes(jar_bytes())
         bodies = dict(self.bodies)
         bodies[self.table[0]["url"]] = b"TAMPERED"
         self.run_pins(FakeFetch(bodies), bedrock=True)
         self.assertTrue(old.exists())
 
     def test_old_jars_replaced_after_verification(self):
-        (self.plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(b"OLD1")
-        (self.plugins / "Geyser-Spigot.jar").write_bytes(b"WRONG-HASH")
-        (self.plugins / "floodgate-2.2.4.jar").write_bytes(b"OLD2")
-        (self.plugins / "packetevents-spigot-2.9.5.jar").write_bytes(b"OLD3")
+        (self.plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(jar_bytes())
+        (self.plugins / "Geyser-Spigot.jar").write_bytes(jar_bytes("Geyser-Spigot", "2.10.0"))
+        (self.plugins / "floodgate-2.2.4.jar").write_bytes(jar_bytes("floodgate", "2.2.4"))
+        (self.plugins / "packetevents-spigot-2.9.5.jar").write_bytes(jar_bytes("packetevents", "2.9.5"))
         (self.plugins / "GrimAC.jar").write_bytes(b"GRIM")
         (self.plugins / "Geyser-Extras.jar").write_bytes(b"OTHER")
         self.run_pins(FakeFetch(self.bodies), bedrock=True, grim=True)
         self.assertEqual(self.names(), ["Geyser-Extras.jar", "Geyser-Spigot.jar", "GrimAC.jar",
                                         "floodgate-spigot.jar", "packetevents-spigot-2.14.0.jar"])
-        self.assertEqual((self.plugins / "Geyser-Spigot.jar").read_bytes(), b"GEYSER-NEW")
+        self.assertEqual((self.plugins / "Geyser-Spigot.jar").read_bytes(), jar_bytes("Geyser-Spigot", "2.12.1"))
 
     def test_existing_correct_file_no_download(self):
-        (self.plugins / "Geyser-Spigot.jar").write_bytes(b"GEYSER-NEW")
-        (self.plugins / "floodgate-spigot.jar").write_bytes(b"FLOOD-NEW")
+        (self.plugins / "Geyser-Spigot.jar").write_bytes(jar_bytes("Geyser-Spigot", "2.12.1"))
+        (self.plugins / "floodgate-spigot.jar").write_bytes(jar_bytes("floodgate", "2.2.5"))
         fetch = FakeFetch(self.bodies)
         result = self.run_pins(fetch, bedrock=True)
         self.assertEqual(fetch.calls, [])
         self.assertEqual(set(result.values()), {"present"})
 
     def test_correct_file_under_other_name_kept_stale_removed(self):
-        (self.plugins / "Geyser-Spigot-2.12.1.jar").write_bytes(b"GEYSER-NEW")
-        (self.plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(b"OLD")
+        (self.plugins / "Geyser-Spigot-2.12.1.jar").write_bytes(jar_bytes("Geyser-Spigot", "2.12.1"))
+        (self.plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(jar_bytes())
         fetch = FakeFetch(self.bodies)
         self.run_pins(fetch, bedrock=True)
         self.assertEqual([c for c in fetch.calls if "/geyser/" in c], [])
@@ -153,7 +154,7 @@ class PluginPinTests(unittest.TestCase):
 
     def test_offline_no_exception_keeps_existing(self):
         old = self.plugins / "Geyser-Spigot-2.11.0.jar"
-        old.write_bytes(b"OLD")
+        old.write_bytes(jar_bytes())
         fetch = FakeFetch(self.bodies, error=OSError("Network is unreachable"))
         result = self.run_pins(fetch, bedrock=True, grim=True)
         self.assertEqual(set(result.values()), {"failed"})

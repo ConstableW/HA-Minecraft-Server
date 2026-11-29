@@ -2271,6 +2271,7 @@ def render_plugin_pins_panel(options, is_admin=False, restart_form=""):
   <div class="panel pins-panel">
     <h3>Einstellungen</h3>
     <form method="post" action="./plugin_pins_action?action=settings" class="pins-settings">
+      <input type="hidden" name="settings_form" value="plugin_pins">
       <div>Nach neuen Versionen suchen: <select name="check_interval" onchange="{submit}"{disabled}>{interval}</select></div>
       <div>Updates automatisch installieren: <select name="auto_update" onchange="{submit}"{disabled}>{auto}</select></div>
       <div><label class="check"><input type="checkbox" name="backup_before_update" value="true"{backup_checked} onchange="{submit}"{disabled}> Vor jedem Update ein Backup anlegen</label></div>
@@ -3521,6 +3522,12 @@ class PluginBrowser(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/plugin-pins":
+            pins = load_plugin_pins_module()
+            self.send_json({"plugins": pins.status_rows(DATA_DIR), "settings": pins.load_settings(DATA_DIR),
+                            "checked_at": pins.load_check(DATA_DIR)["checked_at"],
+                            "active": plugin_pins_active(load_options())})
+            return
         if parsed.path in {"", "/", "/index.html"}:
             params = parse_qs(parsed.query)
             self.render_index(
@@ -4237,7 +4244,6 @@ class PluginBrowser(BaseHTTPRequestHandler):
   {pins_panel}
   <div class="panel">
     <div><strong>Ordner:</strong> <code>{html.escape(str(root))}</code></div>
-    {f"<div class='message'>{html.escape(message)}</div>" if message else ""}
     <form method="post" action="./upload?folder={folder}" enctype="multipart/form-data">
       <input type="file" name="plugin" accept=".jar" required>
       <button type="submit">JAR hochladen</button>
@@ -4534,15 +4540,25 @@ class PluginBrowser(BaseHTTPRequestHandler):
             elif action == "update":
                 entry = pins.update_to_latest(DATA_DIR, plugin)
                 message = f"{label} {entry['version']} vorgemerkt, wird beim nächsten Serverstart installiert."
-            elif action == "reset":
-                pins.reset_override(DATA_DIR, plugin)
-                message = f"{label} ist zurück auf dem Add-on-Stand, wirksam beim nächsten Serverstart."
+            elif action in {"reset", "install"}:
+                if plugin not in pins.META:
+                    raise ValueError("unbekanntes Plugin")
+                if action == "install":
+                    pins.set_override(DATA_DIR, plugin, pins.load_override(DATA_DIR).get(plugin) or pins.builtin_entry(plugin))
+                    message = f"{label} wird beim nächsten Serverstart auf dem gewählten Stand installiert."
+                else:
+                    pins.reset_override(DATA_DIR, plugin)
+                    message = f"{label} ist zurück auf dem Add-on-Stand, wirksam beim nächsten Serverstart."
             elif action == "settings":
-                pins.save_settings(DATA_DIR, {
-                    "check_interval": str(form.get("check_interval") or ""),
-                    "auto_update": str(form.get("auto_update") or ""),
-                    "backup_before_update": form.get("backup_before_update") == "true",
-                })
+                values = {key: form[key] for key in ("check_interval", "auto_update") if key in form}
+                if "backup_before_update" in form:
+                    raw = str(form["backup_before_update"]).strip().lower()
+                    if raw not in {"true", "on", "1", "false", "off", "0", ""}:
+                        raise ValueError("ungültiger Backup-Wert")
+                    values["backup_before_update"] = raw in {"true", "on", "1"}
+                elif form.get("settings_form") == "plugin_pins":
+                    values["backup_before_update"] = False
+                pins.save_settings(DATA_DIR, values)
                 message = "Einstellungen gespeichert."
             else:
                 message = "Unbekannte Aktion."

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests fuer die Plugin-Versionen (Datendatei, Override, Pruefung, Status, Oberflaeche). Kein Netz: Quell-APIs sind gemockt."""
 import hashlib
+from plugin_jar_fixtures import jar_bytes
 import importlib.util
 import json
 import os
@@ -25,7 +26,7 @@ NOW = 1_800_000_000.0
 BEDROCK = {"bedrock": True, "grim": False}
 
 
-def geyser_entry(pid="geyser-spigot", version="2.12.0", build="1200", body=b"GEYSER-OLD"):
+def geyser_entry(pid="geyser-spigot", version="2.12.0", build="1200", body=jar_bytes("Geyser-Spigot", "2.12.0")):
     project = pins.META[pid]["project"]
     return {
         "version": version, "build": build,
@@ -359,7 +360,7 @@ class StatusTests(Base):
 
     def test_replaced_jar_does_not_reuse_stale_installed_version(self):
         self.write_override({"geyser-spigot": geyser_entry()})
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         jar = self.data / "plugins/Geyser-Spigot.jar"
         with zipfile.ZipFile(jar, "w") as archive:
             archive.writestr("plugin.yml", "name: Geyser-Spigot\nversion: 2.11.0\n")
@@ -367,7 +368,7 @@ class StatusTests(Base):
 
     def test_reset_keeps_actual_installed_choice_until_restart(self):
         self.write_override({"geyser-spigot": geyser_entry()})
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         pins.reset_override(self.data, "geyser-spigot")
         self.assertEqual(self.row("geyser-spigot")["installed"], "2.12.0 (von dir gewählt)")
         self.assertEqual(self.row("geyser-spigot")["status"], "differs")
@@ -399,21 +400,21 @@ class StatusTests(Base):
     def test_installed_text_marks_own_choice(self):
         plugins = self.data / "plugins"
         plugins.mkdir()
-        (plugins / "Geyser-Spigot.jar").write_bytes(b"GEYSER-OLD")
+        (plugins / "Geyser-Spigot.jar").write_bytes(jar_bytes("Geyser-Spigot", "2.12.0"))
         self.write_override({"geyser-spigot": geyser_entry()})
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         self.assertEqual(self.row("geyser-spigot")["installed"], "2.12.0 (von dir gewählt)")
 
     def test_hash_mismatch_installs_nothing_and_shows_error(self):
         plugins = self.data / "plugins"
         plugins.mkdir()
         old = plugins / "Geyser-Spigot-2.11.0.jar"
-        old.write_bytes(b"OLD")
+        old.write_bytes(jar_bytes())
         self.write_override({"geyser-spigot": geyser_entry()})
         result = pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"TAMPERED")
         self.assertEqual(result["geyser-spigot"], "failed")
         self.assertEqual(sorted(p.name for p in plugins.iterdir()), ["Geyser-Spigot-2.11.0.jar"])
-        self.assertEqual(old.read_bytes(), b"OLD")
+        self.assertEqual(old.read_bytes(), jar_bytes())
         row = self.row("geyser-spigot")
         self.assertEqual((row["status"], row["status_text"]), ("error", "Prüfwert stimmt nicht, nichts installiert"))
         self.assertEqual(row["installed"], "2.11.0")
@@ -432,10 +433,10 @@ class StatusTests(Base):
     def test_missing_hash_installs_nothing(self):
         self.write_override({"geyser-spigot": dict(geyser_entry(), hash="")})
         fetched = []
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: fetched.append(url) or b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: fetched.append(url) or jar_bytes("Geyser-Spigot", "2.12.0"))
         self.assertTrue(all("/versions/2.12.1/" in url for url in fetched if "/geyser/" in url))  # nur der eingebaute Pin
         self.assertFalse((self.data / "plugins" / "Geyser-Spigot.jar").exists() and
-                         (self.data / "plugins" / "Geyser-Spigot.jar").read_bytes() == b"GEYSER-OLD")
+                         (self.data / "plugins" / "Geyser-Spigot.jar").read_bytes() == jar_bytes("Geyser-Spigot", "2.12.0"))
 
 
 class EnsureWithOverrideTests(Base):
@@ -443,12 +444,12 @@ class EnsureWithOverrideTests(Base):
         plugins = self.data / "plugins"
         plugins.mkdir()
         jar = plugins / "Geyser-Spigot.jar"
-        jar.write_bytes(b"OLD")
+        jar.write_bytes(jar_bytes())
         self.write_override({"geyser-spigot": geyser_entry()})
         with patch.object(pins.shutil, "copy2", side_effect=OSError("disk full")):
-            result = pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+            result = pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         self.assertEqual(result["geyser-spigot"], "failed")
-        self.assertEqual(jar.read_bytes(), b"OLD")
+        self.assertEqual(jar.read_bytes(), jar_bytes())
         self.assertIn("Backup", self.row("geyser-spigot")["status_text"])
 
     def test_override_is_installed_with_its_hash(self):
@@ -457,31 +458,31 @@ class EnsureWithOverrideTests(Base):
 
         def fetch(url):
             urls.append(url)
-            return b"GEYSER-OLD"
+            return jar_bytes("Geyser-Spigot", "2.12.0")
 
         result = pins.ensure_pins(self.data, bedrock=True, fetch=fetch)
         self.assertEqual(result["geyser-spigot"], "installed")
         self.assertIn(geyser_entry()["url"], urls)
-        self.assertEqual((self.data / "plugins" / "Geyser-Spigot.jar").read_bytes(), b"GEYSER-OLD")
+        self.assertEqual((self.data / "plugins" / "Geyser-Spigot.jar").read_bytes(), jar_bytes("Geyser-Spigot", "2.12.0"))
         state = json.loads((self.data / pins.STATE_NAME).read_text())
         self.assertEqual((state["geyser-spigot"]["version"], state["geyser-spigot"]["source"]), ("2.12.0", "override"))
 
     def test_backup_of_old_jar_before_update_follows_setting(self):
         plugins = self.data / "plugins"
         plugins.mkdir()
-        (plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(b"OLD")
+        (plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(jar_bytes())
         self.write_override({"geyser-spigot": geyser_entry()})
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         backups = list((self.data / pins.BACKUP_DIR_NAME).glob("geyser-spigot-*"))
-        self.assertEqual([p.read_bytes() for p in backups], [b"OLD"])
+        self.assertEqual([p.read_bytes() for p in backups], [jar_bytes()])
 
     def test_no_backup_when_setting_off_or_first_install(self):
         plugins = self.data / "plugins"
         plugins.mkdir()
-        (plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(b"OLD")
+        (plugins / "Geyser-Spigot-2.11.0.jar").write_bytes(jar_bytes())
         pins.save_settings(self.data, {"backup_before_update": False})
         self.write_override({"geyser-spigot": geyser_entry()})
-        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: b"GEYSER-OLD")
+        pins.ensure_pins(self.data, bedrock=True, fetch=lambda url: jar_bytes("Geyser-Spigot", "2.12.0"))
         self.assertFalse((self.data / pins.BACKUP_DIR_NAME).exists())
 
     def test_invalid_override_logged_and_builtin_used(self):
@@ -684,7 +685,7 @@ class AdminOnlyTests(UiBase):
             message, _ = self.act("settings", check_interval="weekly", auto_update="patch", backup_before_update="true")
             self.assertEqual(message, "Einstellungen gespeichert.")
             self.assertEqual(self.mod.load_settings(self.data), {"check_interval": "weekly", "auto_update": "patch", "backup_before_update": True})
-            self.act("settings", check_interval="daily", auto_update="off")  # Haken fehlt => aus
+            self.act("settings", settings_form="plugin_pins", check_interval="daily", auto_update="off")  # eigenes Formular: Haken fehlt => aus
             self.assertFalse(self.mod.load_settings(self.data)["backup_before_update"])
 
     def test_admin_errors_are_reported_not_raised(self):

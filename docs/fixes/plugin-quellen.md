@@ -67,7 +67,40 @@ for pid in p.ORDER:
 PY
 ```
 
-## Übergabegrenze
+## Ergänzung 0.8.1: gemeinsame Pin-Aktionen und deaktivierte JARs
+
+Geyser (`geyser-spigot`), Floodgate (`floodgate`) und PacketEvents (`packetevents`) verwenden dieselben Statuszeilen und denselben Admin-POST-Handler. Die sichtbare Aktionsspalte und der Bedrock-Knopf wurden nicht verändert. Der neue lesende Endpunkt `GET ./api/plugin-pins` stellt für die spätere Oberfläche JSON bereit:
+
+- `plugins`: drei Zeilen mit den bisherigen Feldern `id`, `builtin`, `target`, `installed`, `latest`, `latest_version`, `status`, `status_text`, `update`, `chosen`, `versions`, `checked`.
+- Zusätzlich je Zeile: `installed_version` (vollständige JAR-Version oder null), `installed_present`, `disabled`, `needs_install`, `needs_change`, `action` (`install`, `update`, `switch`, `none`).
+- `action_endpoint=./plugin_pins_action`, `action_plugin` (ID), `action_request` (konkrete POST-Aktion `install`, `update` oder leer), `action_version` (deren Ziel). Bei Abweichung des installierten Stands wird zuerst das bereits gewählte Ziel angewendet; andernfalls kann `update` die neueste stabile Quelle wählen. Außerdem: `apply_action=install`, `update_action=update`, `select_action=select`, `reset_action=reset`.
+- Oben: `settings`, `checked_at`, `active` (`bedrock`/`grim` gemäß bisheriger Optionslogik). GET lädt nichts herunter und schreibt keine Dateien.
+
+`POST ./plugin_pins_action?action=...` erwartet URL-kodierte Formulardaten:
+
+| Aktion | Felder | Wirkung |
+| --- | --- | --- |
+| `check` | keine | Quellen und Versionscache prüfen |
+| `install` | `plugin` | Aktuelles Ziel (Override oder eingebauter Pin) bestätigen |
+| `select` | `plugin`, `version` aus `versions` | Geprüfte Version als Ziel setzen |
+| `update` | `plugin` | Neueste stabile Version aus dem Prüf-Cache wählen |
+| `reset` | `plugin` | Zum eingebauten Pin zurückkehren |
+
+Installation bleibt an die nächste kontrollierte Startvorbereitung und die bestehenden Bedingungen (`bedrock` bzw. `grim`) gebunden. Keine Aktion aktiviert ein deaktiviertes Plugin oder schaltet Bedrock/Grim ein. Geyser/Floodgate verwenden den Geyser-v2-Projekt-Endpunkt und SHA-256 aus der versionierten Build-Liste, PacketEvents weiterhin Modrinth/SHA-512. Alle drei nutzen denselben numerischen Vergleich und denselben absteigenden Release-Filter; Snapshots/Prereleases werden nicht als neueste Version angeboten.
+
+Zuordnung erfolgt anhand des internen Namens aus `paper-plugin.yml`/`plugin.yml`, auch bei beliebigen Dateinamen/UUID-Präfixen. Ein Dateiname allein reicht nicht zur Übernahme oder zum Überschreiben. Versionen werden zuerst aus JAR-Deskriptoren bzw. `META-INF/MANIFEST.MF` gelesen, auch bei gültigem Pin-Statusnachweis; erst danach dienen Nachweis/Dateiname als Rückfall. Geyser-/Floodgate-SNAPSHOT- und Build-Angaben bleiben sichtbar. Numerisch gleiche Versionen wie `2.2.5` und `2.2.5.0` gelten als gleichwertig.
+
+Erfasst werden `plugins/*.jar`, `plugins/*.jar.disabled` und `plugins-disabled/*.jar`. Updates deaktivierter Dateien ersetzen sie unter `plugins-disabled/`; bereits korrekte deaktivierte Dateien dürfen am bisherigen Ort bleiben. Erst nach Hash- und Identitätsprüfung werden alte Dateien derselben Identität entfernt, ohne aktive Doppel-JAR. Fremde Zielidentitäten werden nicht überschrieben. Die Plugin-Service-Registry behält die Deaktivierungsabsicht, bekommt aber den neuen Hash und die Version unter dem Plugin-Service-Dateilock. Späteres explizites Wiederherstellen kann so den neuen Inhalt prüfen.
+
+**„geyser-spigot: vom Nutzer deaktiviert“:** Der Text entsteht in `bedrock.py::prepare()`, wenn `plugin_service.status()` `user_disabled` liefert. Quellen sind `plugin-service/registry.json`, eine ausstehende Deaktivierung in `pending.json` oder eine Legacy-JAR in `plugins-disabled/`, sofern kein aktives Plugin/Registry-Eintrag existiert. Der alte Pin-Installer konnte diese Absicht umgehen und den alten Registry-Hash zurücklassen. Die neue Logik bewahrt die Deaktivierung und gleicht den Hash ab. Sie löscht den Marker bewusst nicht: Versionsänderung ist keine Aktivierungsanweisung. Ein auf HA vorhandener alter Marker wurde hier nicht untersucht/entfernt; Bedrock-Code bleibt unverändert.
+
+**Backup-Checkbox:** `plugin_browser.py::plugin_pins_action()` akzeptierte nur den exakten String `true`; `on`, `1` und jedes fehlende Feld führten zu false. Jetzt gelten übliche boolesche Formularwerte; partielle Einstellungen behalten ausgelassene Werte. Nur das eigene Formular mit unsichtbarem `settings_form=plugin_pins` interpretiert eine fehlende Checkbox als bewusstes Abwählen. Keine sichtbaren Controls, Knopftexte, CSS oder JavaScript geändert. Der Ordner-Block nutzt `/upload`, nicht den Einstellungs-Handler; ein Routing-Test bestätigt, dass er den Backup-Wert nicht ändert. Die Meldung wurde global und im Ordner-Block aus derselben Variable ausgegeben; die redundante Ausgabe ist entfernt.
+
+Das Ausgangsformular mit `value=true` war bei vollständigem POST bereits korrekt. Ohne Live-POST-Payload bleibt offen, welcher Vorgang beim Owner das Zurücksetzen auslöste. Belegt und durch Regressionen abgesichert sind Parser-/Teilformularfehler und doppelte Meldung.
+
+**Prüfung des Folgeauftrags:** `python -m pytest tests/test_plugin_pins.py tests/test_plugin_pins_ui.py tests/test_plugin_sources.py tests/test_plugin_pin_actions.py tests/test_bedrock.py -q -p no:cacheprovider`, mit `HA_TEST_BASH=C:\Program Files\Git\bin\bash.exe` und TEMP/TMP unter `.hasec-tmp/`: **137 Tests und 97 Untertests bestanden**. Nur Fakes und deterministische JAR-Fixtures, keine echten API-Aufrufe. Abgedeckt: drei IDs/Endpunkte, Adminschutz, Versionsreihenfolge, JAR-/Manifestversionen, deaktivierte Dateien, Hash-/Identitätsfehler, keine Doppeldateien, Registry/Restore, Formularparser und einmalige Meldung. Linux/HA-Live ungetestet; Gesamtsuite übernimmt HASEC gemäß Worker-Rahmen.
+
+## Übergabegrenze der vorangegangenen Quellenkorrektur
 
 Die bereitgestellte Kopie enthält kein `.git`. Keine Branch-/Commit-Aktion und kein Push. Externer Originalordner und UNC-Ziel wurden wegen der Worker-Kopie-Grenze nicht geöffnet oder geändert. Deshalb **kein Commit-Hash, kein Robocopy-Exitcode**. Lokale vorhandene Spiegeldateien unter `hasec-arbeitsordner/homeassist-folder/` werden identisch gehalten.
 

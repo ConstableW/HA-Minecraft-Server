@@ -2,6 +2,8 @@
 
 ## 0.8.1
 
+- Expose shared pin action/status data for Geyser, Floodgate and PacketEvents; identify renamed and disabled JARs by their internal plugin name, preserve disabled state during verified replacement and refresh restore hashes.
+- Preserve JAR descriptor/build versions, share numeric release ordering, and protect plugin backup settings from partial forms; show the settings result only once.
 - Fix Geyser/Floodgate version checks using the GeyserMC project endpoint; distinguish DNS, timeout, TLS, HTTP status, JSON and response-format failures with one summary log line per check.
 - Recognize PacketEvents stable `+spigot` versions, sort numerically and reject incomplete lists older than the built-in pin. Refresh caches created by the previous parser.
 - Read Floodgate SNAPSHOT/build versions from JAR descriptors, with manifest and filename fallbacks; preserve the full installed version in the existing table.

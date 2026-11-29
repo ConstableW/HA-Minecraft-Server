@@ -195,7 +195,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(pins.jar_version(path), "2.2.5-SNAPSHOT (b141-81b65cc)")
 
     def test_filename_is_last_fallback(self):
-        self.jar({"plugin.yml": "version: unknown"}, "floodgate-spigot-2.2.5.jar")
+        self.jar({"plugin.yml": "name: floodgate\nversion: unknown"}, "floodgate-spigot-2.2.5.jar")
         self.assertEqual(pins.installed_info(self.data, "floodgate"), ("2.2.5", None))
 
     def test_invalid_and_non_versioned_jars_remain_unknown(self):

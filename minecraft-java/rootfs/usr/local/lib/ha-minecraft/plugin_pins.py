@@ -8,7 +8,8 @@ keinen "latest"-Abruf beim Installieren: installiert wird nur, was einen gepruef
 
 Ablauf je Pin: passende Datei mit korrektem Hash vorhanden -> nichts laden;
 sonst in temporaere Datei laden, Hash pruefen, atomar nach plugins/ verschieben
-und erst danach veraltete Dateien (Erkennungsmuster) entfernen. Fehler werden nur
+und erst danach veraltete Dateien derselben internen Plugin-Identitaet entfernen. Deaktivierte
+Plugins bleiben in plugins-disabled/ bzw. als .jar.disabled deaktiviert. Fehler werden nur
 geloggt (und im Status vermerkt), der Serverstart laeuft immer weiter.
 
 Die Versionspruefung liest nur von den Quell-APIs (GeyserMC, Modrinth), nach Zeitplan oder per
@@ -16,6 +17,7 @@ Knopf, cached das Ergebnis in plugin_pins_check.json und schreibt hoechstens ein
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +37,9 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+_service_spec = importlib.util.spec_from_file_location("pin_plugin_service", HERE / "plugin_service.py")
+_service = importlib.util.module_from_spec(_service_spec)
+_service_spec.loader.exec_module(_service)
 PINS_FILE = HERE / "plugin_pins.json"
 OVERRIDE_NAME = "plugin_pins_override.json"
 SETTINGS_NAME = "plugin_pins_settings.json"
@@ -266,6 +271,12 @@ def version_tuple(version):
     return tuple(parts + [0] * (4 - len(parts)))
 
 
+def stable_versions(versions):
+    """One release filter and numeric ordering for sources and cached UI data."""
+    return sorted({v for v in versions if isinstance(v, str) and VERSION_RE.fullmatch(v)},
+                  key=version_tuple, reverse=True)
+
+
 def is_newer(candidate, current):
     if not VERSION_RE.fullmatch(str(candidate)) or not VERSION_RE.fullmatch(str(current)):
         return False
@@ -323,7 +334,7 @@ def _geyser_versions(pid, fetch_json):
             found.add(value)
     if not found:
         raise ValueError("keine gültige Version")
-    return sorted(found, key=version_tuple, reverse=True)
+    return stable_versions(found)
 
 
 def _geyser_entry(pid, version, fetch_json):
@@ -433,7 +444,7 @@ def check_source(pid, fetch_json):
         entries = {latest["version"]: latest}
     else:
         entries = _modrinth_entries(pid, fetch_json)
-        versions = sorted(entries, key=version_tuple, reverse=True)
+        versions = stable_versions(entries)
         latest = entries[versions[0]]
         if is_newer(builtin_entry(pid)["version"], latest["version"]):
             # A truncated/changed source is an error, never a successful downgrade.
@@ -632,10 +643,45 @@ def file_hash(path, algorithm):
 
 
 def matching_files(plugins, pin):
-    if not plugins.is_dir():
-        return []
-    return [p for p in sorted(plugins.glob("*.jar"), key=lambda i: i.name.lower())
-            if p.is_file() and any(re.fullmatch(pat, p.name, re.IGNORECASE) for pat in pin["old_patterns"])]
+    """Identity from the JAR, including service-renamed and disabled files."""
+    candidates = list(plugins.glob("*.jar")) + list(plugins.glob("*.jar.disabled"))
+    candidates += list((plugins.parent / "plugins-disabled").glob("*.jar"))
+    return [p for p in sorted(candidates, key=lambda i: str(i).lower())
+            if p.is_file() and not p.is_symlink() and jar_identity(p) == pin["id"]]
+
+
+def jar_identity(path):
+    try:
+        with zipfile.ZipFile(path) as jar:
+            for name in ("paper-plugin.yml", "plugin.yml"):
+                if name not in jar.namelist() or jar.getinfo(name).file_size > 512 * 1024:
+                    continue
+                try:
+                    data = yaml.safe_load(jar.read(name).decode("utf-8"))
+                    value = data.get("name") if isinstance(data, dict) else None
+                    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value):
+                        return value.lower()
+                except (ValueError, yaml.YAMLError):
+                    continue
+    except (OSError, ValueError, zipfile.BadZipFile):
+        pass
+    return ""
+
+
+def disabled_state(data_dir, pid, files):
+    """Explicit intent wins; disabled archive copies alone do not disable active JARs."""
+    state = Path(data_dir) / "plugin-service"
+    registry = read_json(state / "registry.json", {})
+    pending = read_json(state / "pending.json", {})
+    record = registry.get(pid, {}) if isinstance(registry, dict) else {}
+    request = pending.get(pid, {}) if isinstance(pending, dict) else {}
+    if request.get("action") == "disable" or request.get("user_disabled") or record.get("user_disabled"):
+        return True
+    if request.get("action") == "install":
+        return False
+    if record.get("enabled") is False:
+        return True
+    return bool(files) and not any(p.parent == Path(data_dir) / "plugins" and p.suffix == ".jar" for p in files)
 
 
 def _remote_bytes(url):
@@ -653,8 +699,8 @@ def backup_old_files(backup_dir, pid, files, keep=6):
         backup_dir = Path(backup_dir)
         backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        for path in files:
-            shutil.copy2(path, backup_dir / f"{pid}-{stamp}-{path.name}")
+        for index, path in enumerate(files):
+            shutil.copy2(path, backup_dir / f"{pid}-{stamp}-{index}-{path.name}")
         old = sorted(backup_dir.glob(f"{pid}-*"), key=lambda item: item.stat().st_mtime, reverse=True)
         for path in old[keep:]:
             path.unlink()
@@ -672,6 +718,14 @@ def ensure_pin(plugins, pin, fetch, report=None, backup_dir=None):
     algorithm = pin["hash_algorithm"]
     target = plugins / pin["filename"]
     existing = matching_files(plugins, pin)
+    disabled = disabled_state(plugins.parent, pin["id"], existing)
+    if disabled:
+        target = plugins.parent / "plugins-disabled" / pin["filename"]
+    report["disabled"] = disabled
+    # A plausible filename must never allow overwriting another plugin identity.
+    if target.exists() and target not in existing:
+        report["error"] = "Zieldatei gehört nicht zum Plugin, nichts installiert"
+        return "failed"
     good = []
     for path in existing:
         try:
@@ -679,16 +733,18 @@ def ensure_pin(plugins, pin, fetch, report=None, backup_dir=None):
                 good.append(path)
         except OSError as exc:
             log(f"{label}: {path.name} nicht lesbar: {exc}")
-    if good:
+    if good and any((path.parent == plugins and path.suffix == ".jar") != disabled for path in good):
+        good = [path for path in good if (path.parent == plugins and path.suffix == ".jar") != disabled]
         keep = target if target in good else good[0]
         _remove_stale(existing, keep)
         log(f"{label}: {keep.name} entspricht dem Pin, kein Download")
         report["filename"] = keep.name
+        report["path"] = str(keep.relative_to(plugins.parent)).replace("\\", "/")
         return "present"
     temp = None
     try:
         plugins.mkdir(parents=True, exist_ok=True)
-        content = fetch(pin["url"])
+        content = good[0].read_bytes() if good else fetch(pin["url"])
         received = hashlib.new(algorithm, content).hexdigest()
         if received != expected:
             log(f"{label}: {algorithm}-Abweichung, nicht installiert (erwartet {expected}, erhalten {received})")
@@ -698,14 +754,19 @@ def ensure_pin(plugins, pin, fetch, report=None, backup_dir=None):
         temp = Path(handle.name)
         with handle:
             handle.write(content)
+        if jar_identity(temp) != pin["id"]:
+            report["error"] = "Interner Plugin-Name stimmt nicht, nichts installiert"
+            return "failed"
         if backup_dir is not None and existing and not backup_old_files(backup_dir, pin["id"], existing):
             report["error"] = ERR_BACKUP
             return "failed"
+        target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temp, target)
         temp = None
         _remove_stale(matching_files(plugins, pin), target)
         log(f"{label} (Build {pin['build']}) installiert als {pin['filename']}")
         report["filename"] = pin["filename"]
+        report["path"] = str(target.relative_to(plugins.parent)).replace("\\", "/")
         return "installed"
     except Exception as exc:  # Netz, HTTP, Dateisystem: Start darf nie scheitern
         log(f"{label}: Download/Installation fehlgeschlagen ({type(exc).__name__}: {exc}); vorhandene Datei bleibt")
@@ -721,7 +782,7 @@ def ensure_pin(plugins, pin, fetch, report=None, backup_dir=None):
 
 def _remove_stale(existing, keep):
     for path in existing:
-        if path.name != keep.name:
+        if path != keep:
             try:
                 path.unlink()
                 log(f"Alte Datei entfernt: {path.name}")
@@ -739,7 +800,9 @@ def record_state(data_dir, outcomes, now=None):
         if status in ("present", "installed"):
             state[pid] = {"version": pin["version"], "filename": report.get("filename") or pin["filename"],
                           "source": pin.get("source", "builtin"), "error": "", "error_version": "", "at": stamp}
-            state[pid]["fingerprint"] = file_fingerprint(Path(data_dir) / "plugins" / state[pid]["filename"])
+            state[pid]["path"] = report.get("path") or "plugins/" + state[pid]["filename"]
+            state[pid]["disabled"] = report.get("disabled", False)
+            state[pid]["fingerprint"] = file_fingerprint(Path(data_dir) / state[pid]["path"])
         else:
             previous = state.get(pid) if isinstance(state.get(pid), dict) else {}
             previous.update({"error": report.get("error") or ERR_DOWNLOAD, "error_version": pin["version"], "at": stamp})
@@ -768,7 +831,17 @@ def ensure_pins(data_dir, *, bedrock=False, grim=False, fetch=None, pins=None):
             continue
         report = {}
         try:
-            result[pin["id"]] = ensure_pin(plugins, pin, fetch, report, backup_dir)
+            with _service.locked(data_dir) as service_state:
+                result[pin["id"]] = ensure_pin(plugins, pin, fetch, report, backup_dir)
+                if result[pin["id"]] in {"present", "installed"}:
+                    registry = read_json(service_state / "registry.json", {})
+                    # Retain user_disabled; refresh provenance so restore verifies the new bytes.
+                    record = registry.get(pin["id"])
+                    if isinstance(record, dict):
+                        path = Path(data_dir) / report["path"]
+                        record.update(version=jar_version(path) or pin["version"],
+                                      sha512=file_hash(path, "sha512"), enabled=not report["disabled"])
+                        atomic_write_json(service_state / "registry.json", registry)
         except Exception as exc:  # pragma: no cover - ensure_pin faengt selbst
             log(f"{pin['name']}: unerwarteter Fehler {exc}")
             result[pin["id"]] = "failed"
@@ -836,16 +909,19 @@ def installed_info(data_dir, pid, state=None):
     state = read_json(Path(data_dir) / STATE_NAME, {}) if state is None else state
     plugins = Path(data_dir) / "plugins"
     entry = state.get(pid) if isinstance(state, dict) else None
-    if isinstance(entry, dict) and FILENAME_RE.fullmatch(str(entry.get("filename") or "")) \
-            and VERSION_RE.fullmatch(str(entry.get("version") or "")) \
-            and entry.get("fingerprint") is not None \
-            and file_fingerprint(plugins / entry["filename"]) == entry["fingerprint"]:
-        return entry["version"], entry.get("source")
     pin = next(p for p in PINS if p["id"] == pid)
-    for path in matching_files(plugins, pin):
+    files = matching_files(plugins, pin)
+    # Prefer the actual active file over service rollback copies.
+    files.sort(key=lambda path: (path.parent != plugins or path.suffix != ".jar", path.name.lower()))
+    for path in files:
         version = jar_version(path)
+        source = None
+        if isinstance(entry, dict) and entry.get("fingerprint") == file_fingerprint(path) \
+                and entry.get("path", "plugins/" + str(entry.get("filename", ""))) == str(path.relative_to(Path(data_dir))).replace("\\", "/"):
+            source = entry.get("source")
+            version = version or entry.get("version")
         if version:
-            return version, None
+            return version, source
         match = re.search(r"\d+(?:\.\d+){1,3}", path.name)
         if match:
             return match.group(0), None
@@ -876,7 +952,8 @@ def status_rows(data_dir):
             code, text = "error", install_error
         elif check_error:
             code, text = "error", check_error
-        elif chosen or (installed_version is not None and installed_version_number(installed_version) != pin["version"]):
+        elif chosen or (installed_version is not None and
+                        version_tuple(installed_version_number(installed_version)) != version_tuple(pin["version"])):
             code, text = "differs", "weicht vom Add-on ab"
         elif update:
             code, text = "update", "Update verfügbar"
@@ -891,9 +968,28 @@ def status_rows(data_dir):
             "id": pid, "label": meta["label"], "subtitle": meta["subtitle"], "condition": meta["condition"],
             "builtin": pin["version"], "target": target["version"], "installed": installed_text,
             "latest": latest or "–", "latest_version": latest or "", "status": code, "status_text": text,
-            "update": update, "chosen": chosen, "versions": list((record or {}).get("versions") or []),
+            "update": update, "chosen": chosen, "versions": stable_versions((record or {}).get("versions") or []),
             "checked": checked,
         })
+        files = matching_files(Path(data_dir) / "plugins", pin)
+        disabled = disabled_state(data_dir, pid, files)
+        number = installed_version_number(installed_version) if installed_version else None
+        needs_install = not files
+        needs_change = bool(files) and (number is None or version_tuple(number) != version_tuple(target["version"]))
+        if needs_install:
+            action = "install"
+        elif needs_change:
+            action = "update" if number and is_newer(target["version"], number) else "switch"
+        else:
+            action = "update" if update else "none"
+        # Applying a selected target differs from choosing the newest source release.
+        request_action = "install" if needs_install or needs_change else "update" if update else ""
+        rows[-1].update(installed_version=installed_version, installed_present=bool(files), disabled=disabled,
+                        action=action, needs_install=needs_install, needs_change=needs_change,
+                        action_request=request_action,
+                        action_version=target["version"] if request_action == "install" else latest if request_action else "",
+                        apply_action="install", update_action="update", select_action="select", reset_action="reset",
+                        action_endpoint="./plugin_pins_action", action_plugin=pid)
     return rows
 
 
