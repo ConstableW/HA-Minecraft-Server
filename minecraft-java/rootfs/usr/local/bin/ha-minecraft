@@ -18,7 +18,10 @@ PLUGIN_BROWSER_PID=""
 PLAYIT_PID=""
 STOPPING="FALSE"
 CHALLENGE_LAST_POLL=0
-CHALLENGE_POLL_INTERVAL_SECONDS=10
+CHALLENGE_POLL_INTERVAL_SECONDS=20
+# Shared short-lived RCON `list` snapshot + log rate limits (see rcon_client.py).
+export HA_MINECRAFT_RUNTIME_CACHE_DIR="${HA_MINECRAFT_RUNTIME_CACHE_DIR:-/tmp/ha-minecraft-cache}"
+LOG_FILTER_CONSOLE_NOISE="TRUE"
 LEVEL_NAME=""
 SERVER_TYPE=""
 COMMAND_DIR="${MINECRAFT_COMMAND_DIR:-/tmp/ha-minecraft-commands}"
@@ -215,8 +218,14 @@ build_plugin_list() {
     if [[ "${slug}" =~ ^https?:// ]]; then
       printf '%s\n' "${slug}"
     else
-      url="$(resolve_modrinth_plugin_url "${slug}" "${version}")" || {
-        log "plugins" "Could not resolve Modrinth plugin '${slug}' for ${version}; skipping" >&2
+      local resolve_err=""
+      # stderr is captured: one short line instead of a full Python traceback.
+      url="$(resolve_modrinth_plugin_url "${slug}" "${version}" 2>&1)" || {
+        resolve_err="$(printf '%s
+      url="$(printf '%s
+' "${url}" | tail -n 1)"
+' "${url}" | tail -n 1 | cut -c1-200)"
+        log "plugins" "Could not resolve Modrinth plugin '${slug}' for ${version}; skipping${resolve_err:+ (${resolve_err})}" >&2
         continue
       }
       printf '%s\n' "${url}"
@@ -442,10 +451,19 @@ challenge_bridge_loop() {
   while sleep 2; do
     [[ "${STOPPING}" == "TRUE" ]] && break
     server_is_running || break
-    while IFS= read -r command; do
-      [[ -n "${command}" ]] || continue
-      rcon_cmd "${command}" || true
-    done < <(python3 "${LIB_DIR}/challenge_bridge.py" "${MC_DATA_DIR}" "${state_file}" 2>/dev/null || true)
+    local commands
+    commands="$(python3 "${LIB_DIR}/challenge_bridge.py" "${MC_DATA_DIR}" "${state_file}" 2>/dev/null || true)"
+    [[ -n "${commands//[$' \t\n']/}" ]] || continue
+    # All lines of one /challenge answer go over ONE RCON connection; fall back to one call per line.
+    local batch_rc=0
+    printf '%s\n' "${commands}" | python3 "${LIB_DIR}/rcon_client.py" batch 2>/dev/null || batch_rc=$?
+    # 0 = complete, 1 = command possibly executed (even the first); only 3 guarantees nothing sent.
+    if (( batch_rc == 3 )); then
+      while IFS= read -r command; do
+        [[ -n "${command}" ]] || continue
+        rcon_cmd "${command}" || true
+      done <<< "${commands}"
+    fi
   done
 }
 
@@ -565,6 +583,7 @@ load_options() {
   MEMORY_MAX="$(opt memory_max 6G)"
   ENABLE_RCON="$(bool_opt enable_rcon false)"
   RCON_PASSWORD="$(opt rcon_password '')"
+  LOG_FILTER_CONSOLE_NOISE="$(bool_opt log_filter_console_noise true)"
   RCON_PORT="$(opt rcon_port 25575)"
   RCON_MESSAGE_STOP_ANNOUNCEMENT="$(bool_opt rcon_message_stop_announcement true)"
   RCON_MESSAGE_STOP_SAVE="$(bool_opt rcon_message_stop_save true)"
@@ -720,7 +739,7 @@ prepare_security_support() {
   python3 "${LIB_DIR}/security.py" prepare --controlled-start \
     --data-dir "${MC_DATA_DIR}" \
     --options-file "${OPTIONS_FILE}" \
-    --status-file "${SECURITY_STATUS_FILE}" || {
+    --status-file "${SECURITY_STATUS_FILE}" >/dev/null || {
       log "security" "Security preparation failed; continuing with last known server state"
       return 0
     }
@@ -733,8 +752,10 @@ import json
 import sys
 sys.path.insert(0, sys.argv[1])
 import security
-print(json.dumps(security.configure_connection_throttle(sys.argv[2], sys.argv[3] == "TRUE")))
+security.configure_connection_throttle(sys.argv[2], sys.argv[3] == "TRUE")
+print("[security] Connection throttle prepared")
 PY
+  log "security" "Security prepared (status: ${SECURITY_STATUS_FILE})"
 }
 
 schedule_bedrock_post_start_check() {
@@ -899,6 +920,16 @@ start_server_locked() {
     else
       log "control" "Minecraft server process is already active"
     fi
+# Forward the server console to the add-on log. Only this forwarding is filtered
+# (RCON poll noise); the server still writes logs/latest.log unchanged. $! is the /start PID.
+start_console_forwarding() {
+  if [[ "${LOG_FILTER_CONSOLE_NOISE}" == "TRUE" ]]; then
+    /start > >(python3 -u "${LIB_DIR}/console_filter.py" TRUE) 2>&1 &
+  else
+    /start &
+  fi
+}
+
     return 0
   fi
 
@@ -923,7 +954,7 @@ start_server_locked() {
   remove_corrupt_server_jars
   write_runtime_world "${LEVEL_NAME}" "${SERVER_TYPE}" || return 1
   RUNNING_SERVER_TYPE="${SERVER_TYPE}"
-  /start &
+  start_console_forwarding
   SERVER_PID="$!"
   schedule_bedrock_post_start_check
   schedule_tab_post_start_setup

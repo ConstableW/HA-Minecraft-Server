@@ -26,6 +26,7 @@ if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
 import challenge_rewards as rewards  # noqa: E402
+import rcon_client  # noqa: E402
 
 try:  # fcntl on Linux (production), msvcrt on Windows (development host)
     import fcntl  # type: ignore
@@ -2393,6 +2394,10 @@ def rcon_executor_from_env(environ=None):
 
     def run(command):
         try:
+        if command == "list":  # shared snapshot: one `list` for all pollers within a few seconds
+            shared = rcon_client.read_snapshot("list")
+            if shared is not None:
+                return True, shared.strip()
             result = subprocess.run(
                 ["rcon-cli", "--host", "127.0.0.1", "--port", port, "--password", password, command],
                 check=False,
@@ -2413,6 +2418,8 @@ def rcon_executor_from_env(environ=None):
                 raise rewards.RconAmbiguous(rewards.safe_display(output, 120) or "Ausgang unklar")
         failed = result.returncode != 0 or any(pattern in output.lower() for pattern in RCON_FAILURE_PATTERNS)
         return (not failed), output
+        if command == "list" and not failed:
+            rcon_client.store_snapshot(output, "list")
 
     return run
 
@@ -2676,7 +2683,7 @@ def scheduler_tick(paths, now=None, executor=None, data_dir=None, active_world="
             ensure_participants(progress, challenge, profiles, ops, now)
         if data_dir:
             summary["recorded"], summary["scanned_files"] = _collect_into(progress, challenges["challenges"], profile_data, data_dir, active_world, now)
-            if summary["recorded"]:
+            if summary["recorded"] and rcon_client.allow_log("challenge-progress", 300):  # at most every 5 min
                 log.append(f"{summary['recorded']} Fortschrittsschritt(e) aus Statistiken")
         if any(note_provisional_winner(challenge, progress) for challenge in running if challenge.get("status") == "active"):
             save_challenges(paths, challenges)

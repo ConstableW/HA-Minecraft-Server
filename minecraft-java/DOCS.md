@@ -43,6 +43,7 @@ Everyday options:
 - `ingress_admin_users`: Optional comma-separated allowlist of Home Assistant usernames, user IDs, or email addresses that should enter Ingress admin mode without the password when Home Assistant forwards a matching user header.
 - `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`: Optional MQTT Discovery exporter for Home Assistant entities without YAML helpers.
 - `mqtt_discovery_prefix`, `mqtt_topic_prefix`, `mqtt_status_interval`: MQTT topic and refresh tuning.
+- `log_filter_console_noise` (default `true`): hides RCON poll noise (`Thread RCON Client ... started/shutting down`, `Rcon issued server command: /list`, `Saved the game` from RCON) in the add-on log only. `logs/latest.log` stays complete; warnings and errors are never filtered.
 - `playit_enabled` and `playit_secret`: Optional manual playit.gg agent controls for Minecraft Java. Configure the playit tunnel target as `127.0.0.1:25565`.
 - `playit_public_address`: Optional display fallback for the public playit.gg address when the local agent does not log it.
 

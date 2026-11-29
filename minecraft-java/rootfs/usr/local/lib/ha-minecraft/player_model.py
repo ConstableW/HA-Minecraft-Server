@@ -5,6 +5,10 @@ import re
 import subprocess
 from pathlib import Path
 
+try:  # shared RCON list snapshot (optional: helper copies may lack the add-on libs)
+    import rcon_client
+except ImportError:  # pragma: no cover
+    rcon_client = None
 
 _STATUS_COUNT_UNSET = object()
 
@@ -38,6 +42,9 @@ def parse_rcon_list(output):
 def rcon_list(config, timeout=5):
     if not config.get("enable_rcon") or not config.get("rcon_password"):
         return None
+    shared = rcon_client.read_snapshot("list") if rcon_client else None
+    if shared is not None:  # another poller asked a moment ago: no new RCON connection
+        return parse_rcon_list(shared)
     try:
         port = int(config.get("rcon_port") or 25575)
         result = subprocess.run(
@@ -48,6 +55,8 @@ def rcon_list(config, timeout=5):
         return None
     if result.returncode != 0:
         return None
+    if rcon_client:
+        rcon_client.store_snapshot(result.stdout, "list")
     return parse_rcon_list(result.stdout)
 
 

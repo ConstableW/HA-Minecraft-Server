@@ -2343,7 +2343,16 @@ def log_runtime_summary_if_changed(paths, payload):
     if not summary:
         return
     state = read_xray_state(paths)
-    if state.get("last_runtime_summary") == summary:
+    # Altzustand ohne last_runtime_summary_stable: aus last_runtime_summary ableiten.
+    previous = state.get("last_runtime_summary_stable")
+    if previous is None and isinstance(state.get("last_runtime_summary"), str):
+        previous = runtime_summary_stable_key(state["last_runtime_summary"])
+    now = time.time()
+    try:
+        last_at = float(state.get("last_runtime_summary_at") or 0)
+    except (TypeError, ValueError):
+        last_at = 0.0
+    if previous == stable and 0 <= now - last_at < RUNTIME_SUMMARY_REPEAT_SECONDS:
         return
     state["last_runtime_summary"] = summary
     write_xray_state(paths, state)
@@ -2964,14 +2973,25 @@ def fix_viaversion_placement_rotation(paths):
     yaml.safe_load(text)
     atomic_write_text(config, text)
     status = via_version_status(paths)
+RUNTIME_SUMMARY_REPEAT_SECONDS = 600
+
+
+def runtime_summary_stable_key(summary):
+    # Scan=<Zeitstempel> aendert sich bei jedem Scan und darf nicht verglichen werden.
+    return re.sub(r"Scan=[^,)]*(, |(?=\)))", "", summary)
+
+
     status["placement_rotation_fix_enabled"] = False
     status["compatible_with_grim"] = True
     status["restart_required"] = True
     status["warning"] = None
+    stable = runtime_summary_stable_key(summary)
     return status
 
 
 @security_locked(1)
+    state["last_runtime_summary_stable"] = stable
+    state["last_runtime_summary_at"] = now
 def prepare_security(options, paths):
     options = effective_anticheat_config(options)
     paths["state"].mkdir(parents=True, exist_ok=True)

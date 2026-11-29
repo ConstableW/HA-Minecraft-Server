@@ -206,6 +206,7 @@ PACKAGED_DEFAULTS = {
     "rcon_message_stop_announcement": True,
     "rcon_message_stop_save": True,
     "rcon_message_backup_save": True,
+    "log_filter_console_noise": True,
     "enable_auto_backup": False,
     "backup_on_shutdown": False,
     "backup_on_world_switch": False,

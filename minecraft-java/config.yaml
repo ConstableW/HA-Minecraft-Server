@@ -103,6 +103,7 @@ options:
   rcon_message_stop_announcement: true
   rcon_message_stop_save: true
   rcon_message_backup_save: true
+  log_filter_console_noise: true
   enable_auto_backup: false
   backup_on_shutdown: false
   backup_on_world_switch: false
@@ -198,6 +199,7 @@ schema:
   rcon_message_stop_announcement: bool?
   rcon_message_stop_save: bool?
   rcon_message_backup_save: bool?
+  log_filter_console_noise: bool?
   server_port: int(1,65535)?
   timezone: str?
   java_tool_options: str?

@@ -36,6 +36,8 @@ RUN sed -i 's/\r$//' \
       /usr/local/lib/ha-minecraft/challenge_bridge.py \
       /usr/local/lib/ha-minecraft/mqtt_discovery.py \
       /usr/local/lib/ha-minecraft/plugin_browser.py \
+      /usr/local/lib/ha-minecraft/rcon_client.py \
+      /usr/local/lib/ha-minecraft/console_filter.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_addon_config_sensor.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_server_sensor.py \
     && chmod +x \
@@ -50,6 +52,8 @@ RUN sed -i 's/\r$//' \
       /usr/local/lib/ha-minecraft/challenge_bridge.py \
       /usr/local/lib/ha-minecraft/mqtt_discovery.py \
       /usr/local/lib/ha-minecraft/plugin_browser.py \
+      /usr/local/lib/ha-minecraft/rcon_client.py \
+      /usr/local/lib/ha-minecraft/console_filter.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_addon_config_sensor.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_server_sensor.py
 

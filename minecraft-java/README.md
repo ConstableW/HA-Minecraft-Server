@@ -98,6 +98,7 @@ rcon_password: "CHANGE_ME"
 rcon_message_stop_announcement: true
 rcon_message_stop_save: true
 rcon_message_backup_save: true
+log_filter_console_noise: true
 enable_auto_backup: false
 backup_on_shutdown: false
 backup_on_world_switch: false
