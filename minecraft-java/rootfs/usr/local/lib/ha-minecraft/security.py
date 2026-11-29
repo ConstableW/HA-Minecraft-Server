@@ -110,6 +110,11 @@ CRITICAL_GRIM_PATTERNS = {
     "commands": r"Failed to register commands",
     "server_version_fallback": r"We will assume the Server version is V_1_8_8",
 }
+# Embedded PacketEvents/cloud too old for the running server (seen on Purpur 26.3).
+# Only meaningful together with a trusted critical Grim line; see parse_grim_runtime_status.
+GRIM_SERVER_TOO_NEW_PATTERN = (r"NMS_ITEM_STACK_CLASS\"?\s+is null"
+                               r"|Couldn't find asBukkitCopy or asCraftMirror method on CraftItemStack")
+GRIM_SERVER_TOO_NEW_TEXT = "Server-Version zu neu für diese Grim-Version"
 
 
 def log(message):
@@ -189,21 +194,616 @@ def effective_anticheat_config(options):
     result["grim_public_alert_interval"] = min(policy["alert_vl"], int_option(options, "grim_public_alert_interval", policy["alert_vl"], 1))
     result["grim_remove_violations_after"] = 300
     result["anticheat_learning_days"] = policy["learning_days"]
-    result["grim_context_policy"] = {"window_seconds": 30, "minimum_windows": 3,
-                                     "horizon_seconds": 300, "minimum_check_families": 2,
-                                     "maximum_event_age_seconds": 10, "cooldown_seconds": 300,
-                                     "join_respawn_world_grace_seconds": 30,
-                                     "require_confirmed_java": True}
+    result["grim_context_policy"] = dict(GRIM_CONTEXT_POLICY)
     return result
 
 
-def sanction_context_ready(paths, options, player):
-    """Etappe 3 extension: require verified Java/windows/families/freshness/grace/lag.
+# --------------------------------------------------------------------------- Etappe 3: sanction context
+GRIM_CONTEXT_POLICY = {"window_seconds": 30, "minimum_windows": 3,
+                       "horizon_seconds": 300, "minimum_check_families": 2,
+                       "maximum_event_age_seconds": 10, "cooldown_seconds": 300,
+                       "join_respawn_world_grace_seconds": 30,
+                       "require_confirmed_java": True}
+# Additional fail-closed limits for the live context signals.
+SANCTION_CONTEXT_LIMITS = {
+    "context_sample_max_age_seconds": 60,
+    "performance_sample_max_age_seconds": 60,
+    "minimum_tps": 19.0,
+    "maximum_mspt": 50.0,
+    "maximum_ping_ms": 300,
+    "lag_quiet_seconds": 300,
+    "clock_tolerance_seconds": 5,
+    "bedrock_marker_retention_seconds": 7 * 86400,
+    "player_retention_seconds": 2 * 86400,
+    "max_events_per_player": 200,
+}
+LEARNING_PHASE_DAYS = ANTICHEAT_PROFILES["strict"]["learning_days"]
+FLOODGATE_UUID_PREFIX = "00000000-0000-0000-"
+SANCTION_CONTEXT_REASONS = {
+    "context_confirmed": "Alle Kontexte positiv bestaetigt",
+    "profile_invalid": "Ungueltiges Anticheat-Profil",
+    "profile_not_strict": "Nur das Profil strict darf Addon-Kicks anfragen",
+    "grim_kick_disabled": "Security/Grim/grim_kick_enabled aus",
+    "invalid_player": "Ungueltiger Spielername",
+    "clock_rollback": "Zeitruecksprung erkannt",
+    "learning_phase_inactive": "Lernphase nicht aktiv (Grim fehlt oder Profil aus)",
+    "grim_not_running": "Grim laeuft nicht (Start fehlgeschlagen, z. B. Server-Version zu neu)",
+    "learning_phase_active": "Lernphase (7 Tage) laeuft: nur Beobachtung",
+    "player_session_unknown": "Keine bestaetigte Join-Sitzung des Spielers",
+    "bedrock_prefix_unknown": "Floodgate-Praefix nicht ermittelbar",
+    "bedrock_floodgate_prefix": "Floodgate-Namenspraefix",
+    "bedrock_floodgate_uuid": "Floodgate-UUID-Muster",
+    "bedrock_geyser_detected": "Geyser-/Floodgate-Zuordnung im Log",
+    "bedrock_bridge_reported": "Bridge meldet Bedrock/Geyser/Floodgate",
+    "java_unconfirmed_no_uuid": "Keine authentifizierte UUID",
+    "java_unconfirmed_uuid_version": "UUID ist keine Online-Mode-UUID (v4)",
+    "java_unconfirmed_offline_mode": "online-mode nicht bestaetigt",
+    "client_context_missing": "Kein aktueller Bridge-Clientkontext",
+    "java_unconfirmed": "Bridge bestaetigt keinen Java-Client",
+    "bypass_unconfirmed": "Bypass-Freiheit nicht bestaetigt",
+    "bypass_operator": "Spieler ist Operator",
+    "bypass_exempt": "Bridge meldet Bypass/Operator",
+    "ping_unconfirmed": "Ping unbekannt",
+    "ping_high": "Ping zu hoch",
+    "server_lag": "Server-Lag erkannt",
+    "lag_unconfirmed": "Keine aktuelle TPS/MSPT-Angabe",
+    "join_grace": "Join-Schonzeit",
+    "respawn_grace": "Respawn-Schonzeit",
+    "world_change_grace": "Weltwechsel-Schonzeit des Spielers",
+    "world_state_unknown": "Welt-/Serverzustand nicht ermittelbar",
+    "world_change_active": "Weltwechsel/Weltaktion laeuft oder ist vorgemerkt",
+    "backup_active": "Backup/Restore/Export laeuft",
+    "server_state_unconfirmed": "Server nicht bestaetigt im Zustand running",
+    "no_evidence": "Keine verwertbaren Grim-Ereignisse",
+    "event_stale": "Ausloesendes Ereignis aelter als 10 s",
+    "insufficient_windows": "Weniger als 3 Fenster mit Verstoessen in 300 s",
+    "insufficient_check_families": "Weniger als 2 Checkfamilien",
+}
+GRIM_CHECK_FAMILIES = (
+    ("combat", ("reach", "killaura", "hitbox", "aim", "autoclicker", "badaura")),
+    ("world", ("scaffold", "fastbreak", "place", "nuker", "break")),
+    ("packet", ("timer", "badpackets", "packetorder", "post", "crash", "multiactions", "transaction", "inventory")),
+    ("movement", ("simulation", "fly", "flight", "speed", "groundspoof", "nofall", "phase", "elytra", "jesus",
+                  "step", "vehicle", "entitycontrol", "noslow", "velocity", "knockback")),
+)
+AUTH_LINE_RE = re.compile(
+    r"\[\d{2}:\d{2}:\d{2}(?: INFO\]|\] \[User Authenticator #\d+/INFO\]):\s*"
+    r"UUID of player (?P<player>[A-Za-z0-9_.]{1,32}) is "
+    r"(?P<uuid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+# Negative (blocking) signals may come from any line: forging one only prevents kicks.
+BEDROCK_MARKER_PATTERNS = (
+    re.compile(r"\[Geyser-[A-Za-z]+\] (?P<display>.+?) \(logged in as: (?P<server>[A-Za-z0-9_.]{1,32})\) has connected to the Java server"),
+    re.compile(r"\[floodgate\] Floodgate player logged in as (?P<server>[A-Za-z0-9_.]{1,32}) joined"),
+    re.compile(r"\[Geyser-[A-Za-z]+\] Player connected with username (?P<display>.+?)(?: \(\d+\))?$"),
+)
+LOG_TIME_RE = re.compile(r"\[(\d{2}):(\d{2}):(\d{2})[\] ]")
 
-    Until that implementation exists even strict with an old explicit kick=True
-    cannot execute a context-free VL kick. Xray never reaches this gate.
-    """
+
+class SanctionContextDecision(dict):
+    """Machine readable gate result; truthy only when every context is confirmed."""
+
+    def __bool__(self):
+        return self.get("ready") is True
+
+
+def security_now():
+    """Injectable wall clock for the sanction context (tests replace it)."""
+    return time.time()
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+def _state_path(paths, key, name):
+    return paths.get(key) or paths["state"] / name
+
+
+def grim_check_family(check):
+    lowered = re.sub(r"[^a-z0-9]", "", str(check or "").lower())
+    for family, tokens in GRIM_CHECK_FAMILIES:
+        if lowered and any(token in lowered for token in tokens):
+            return family
+    return None
+
+
+def log_line_epoch(line, now):
+    """Server log time (HH:MM:SS, container local time) as epoch relative to now."""
+    match = LOG_TIME_RE.match(str(line or ""))
+    if not match:
+        return None
+    hour, minute, second = (int(part) for part in match.groups())
+    if hour > 23 or minute > 59 or second > 60:
+        return None
+    local = time.localtime(now)
+    try:
+        epoch = time.mktime((local.tm_year, local.tm_mon, local.tm_mday, hour, minute, min(second, 59), 0, 0, -1))
+    except (OverflowError, ValueError):
+        return None
+    if epoch > now + SANCTION_CONTEXT_LIMITS["clock_tolerance_seconds"]:
+        epoch -= 86400  # Line from before midnight; latest.log rotates daily.
+    return float(epoch)
+
+
+def read_sanction_context(paths):
+    data = safe_read_json(_state_path(paths, "sanction_context", "sanction-context.json"), {})
+    for key in ("players", "server", "bedrock_names"):
+        if not isinstance(data.get(key), dict):
+            data[key] = {}
+    return data
+
+
+def write_sanction_context(paths, data):
+    atomic_write_json(_state_path(paths, "sanction_context", "sanction-context.json"), data)
+
+
+def _context_entry(store, player, create=False):
+    key = player.lower()
+    entry = store["players"].get(key)
+    if not isinstance(entry, dict):
+        if not create:
+            return None
+        entry = {"player": player, "online": False, "violations": [], "grace": []}
+        store["players"][key] = entry
+    return entry
+
+
+def _add_grace(entry, kind, epoch):
+    grace = entry.get("grace") if isinstance(entry.get("grace"), list) else []
+    grace.append({"kind": kind, "epoch": epoch})
+    entry["grace"] = grace[-50:]
+
+
+def _prune_context(store, now):
+    limits = SANCTION_CONTEXT_LIMITS
+    keep_after = now - GRIM_CONTEXT_POLICY["horizon_seconds"] - GRIM_CONTEXT_POLICY["join_respawn_world_grace_seconds"]
+    for key, entry in list(store["players"].items()):
+        if not isinstance(entry, dict):
+            store["players"].pop(key, None)
+            continue
+        entry["violations"] = [item for item in entry.get("violations") or []
+                               if isinstance(item, dict) and (_number(item.get("epoch")) or 0) >= keep_after
+                               ][-limits["max_events_per_player"]:]
+        entry["grace"] = [item for item in entry.get("grace") or []
+                          if isinstance(item, dict) and (_number(item.get("epoch")) or 0) >= keep_after]
+        context = entry.get("context") if isinstance(entry.get("context"), dict) else {}
+        activity = max([_number(entry.get(name)) or 0 for name in ("login_epoch", "join_epoch")]
+                       + [_number(context.get("epoch")) or 0]
+                       + [_number(item.get("epoch")) or 0 for item in entry["violations"]])
+        if now - activity > limits["player_retention_seconds"]:
+            store["players"].pop(key, None)
+    store["bedrock_names"] = {name: epoch for name, epoch in store["bedrock_names"].items()
+                              if now - (_number(epoch) or 0) <= limits["bedrock_marker_retention_seconds"]}
+
+
+def _apply_bridge_context(store, payload, epoch):
+    if not isinstance(payload, dict):
+        return False
+    kind = payload.get("type")
+    if kind == "server_performance":
+        store["server"]["performance"] = {"epoch": epoch, "tps": _number(payload.get("tps")),
+                                          "mspt": _number(payload.get("mspt"))}
+        return True
+    if kind not in {"player_context", "player_respawn", "player_world_change", "player_join"}:
+        return False
+    player = safe_player(payload.get("player"))
+    if not player:
+        return False
+    entry = _context_entry(store, player, create=True)
+    if kind == "player_context":
+        sample = {"epoch": epoch}
+        for key in ("platform", "uuid"):
+            value = payload.get(key)
+            sample[key] = value.strip().lower() if isinstance(value, str) and value.strip() else None
+        for key in ("floodgate", "geyser", "exempt", "op"):
+            sample[key] = payload.get(key) if isinstance(payload.get(key), bool) else None
+        ping = _number(payload.get("ping_ms"))
+        sample["ping_ms"] = ping if ping is not None and ping >= 0 else None
+        entry["context"] = sample
+    elif kind == "player_join":
+        entry["online"] = True
+        entry["join_epoch"] = epoch
+        _add_grace(entry, "join", epoch)
+    else:
+        _add_grace(entry, "respawn" if kind == "player_respawn" else "world_change", epoch)
+    return True
+
+
+def _apply_context_line(store, text, epoch):
+    auth = AUTH_LINE_RE.fullmatch(text)
+    if auth:
+        # A new authenticated login starts a fresh session; older evidence is dropped.
+        player = auth.group("player")
+        store["players"][player.lower()] = {"player": player, "uuid": auth.group("uuid").lower(),
+                                            "login_epoch": epoch, "online": True,
+                                            "violations": [], "grace": []}
+        return True
+    for pattern in BEDROCK_MARKER_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        names = set()
+        groups = match.groupdict()
+        if groups.get("server"):
+            names.add(groups["server"].lower())
+        if groups.get("display"):
+            base = groups["display"].strip().replace(" ", "_").lower()
+            names.update({base, "." + base})
+        names = {name for name in names if re.fullmatch(r"[a-z0-9_.]{1,32}", name)}
+        for name in names:
+            store["bedrock_names"][name] = max(epoch, _number(store["bedrock_names"].get(name)) or 0)
+        return bool(names)
+    body = trusted_server_log_body(text)
+    if body is None:
+        return False
+    joined = re.fullmatch(r"(?P<player>[A-Za-z0-9_.]{1,32}) joined the game", body)
+    if joined:
+        entry = _context_entry(store, joined.group("player"), create=True)
+        entry["online"] = True
+        entry["join_epoch"] = epoch
+        _add_grace(entry, "join", epoch)
+        return True
+    left = re.fullmatch(r"(?P<player>[A-Za-z0-9_.]{1,32}) left the game", body)
+    if left:
+        store["players"].pop(left.group("player").lower(), None)
+        return True
+    if body.startswith("Can't keep up!"):
+        store["server"]["lag_epoch"] = max(epoch, _number(store["server"].get("lag_epoch")) or 0)
+        return True
+    if body.startswith("[HAMinecraftBridge] "):
+        try:
+            payload = json.loads(body[len("[HAMinecraftBridge] "):])
+        except json.JSONDecodeError:
+            return False
+        return _apply_bridge_context(store, payload, epoch)
     return False
+
+
+def context_line_candidate(line):
+    return any(marker in line for marker in ("UUID of player ", " joined the game", " left the game",
+                                             "Can't keep up!", "[HAMinecraftBridge] ", "[Geyser-", "[floodgate]"))
+
+
+@security_locked(0)
+def record_context_line(paths, line, now=None):
+    """Feed one server log line into the persistent sanction context store."""
+    now = float(security_now() if now is None else now)
+    text = str(line or "").rstrip("\r\n")
+    epoch = log_line_epoch(text, now)
+    if epoch is None:
+        return False
+    store = read_sanction_context(paths)
+    if not _apply_context_line(store, text, epoch):
+        return False
+    _prune_context(store, now)
+    write_sanction_context(paths, store)
+    return True
+
+
+@security_locked(0)
+def record_context_violation(paths, player, check, epoch, now=None):
+    """Grim evidence with its log time; events without a trustworthy time never count."""
+    epoch = _number(epoch)
+    name = safe_player(player)
+    if epoch is None or not name:
+        return False
+    now = float(security_now() if now is None else now)
+    store = read_sanction_context(paths)
+    entry = _context_entry(store, name, create=True)
+    violations = entry.get("violations") if isinstance(entry.get("violations"), list) else []
+    violations.append({"epoch": epoch, "check": normalize_check_name(check), "family": grim_check_family(check)})
+    entry["violations"] = violations
+    _prune_context(store, now)
+    write_sanction_context(paths, store)
+    return True
+
+
+def _learning_view(state, now, reason=None):
+    tolerance = SANCTION_CONTEXT_LIMITS["clock_tolerance_seconds"]
+    started = _number(state.get("started_epoch"))
+    last_seen = _number(state.get("last_seen_epoch"))
+    active = bool(state.get("active")) and started is not None
+    ends = started + LEARNING_PHASE_DAYS * 86400 if active else None
+    rollback = (last_seen is not None and now + tolerance < last_seen) or (active and now + tolerance < started)
+    complete = bool(active and not rollback and now >= ends)
+    if rollback:
+        reason = "clock_rollback"
+    elif reason is None:
+        reason = "inactive" if not active else "complete" if complete else "learning"
+    return {"active": active, "learning": bool(active and not complete), "complete": complete,
+            "started_epoch": started, "ends_epoch": ends, "last_seen_epoch": last_seen,
+            "learning_days": LEARNING_PHASE_DAYS, "start_reason": state.get("start_reason"),
+            "reason": reason}
+
+
+def learning_phase_status(paths, now=None):
+    """Read-only view of the persisted learning phase."""
+    now = float(security_now() if now is None else now)
+    return _learning_view(safe_read_json(_state_path(paths, "learning_phase", "sanction-learning.json"), {}), now)
+
+
+@security_locked(0)
+def observe_learning_phase(paths, options, now=None):
+    """Start/stop the persistent 7-day learning phase.
+
+    It starts at the first observation with an active profile (balanced/strict),
+    Security and Grim enabled and an active Grim JAR. Profile off, Security/Grim
+    disabled or a missing Grim JAR end the record; the next activation restarts it.
+    A clock behind the stored high-water mark fails closed and writes nothing.
+    """
+    now = float(security_now() if now is None else now)
+    path = _state_path(paths, "learning_phase", "sanction-learning.json")
+    state = safe_read_json(path, {})
+    view = _learning_view(state, now)
+    if view["reason"] == "clock_rollback":
+        return view
+    try:
+        effective = effective_anticheat_config(options)
+    except ValueError:
+        effective = {"security_enabled": False}
+    wanted = bool(effective.get("security_enabled") and bool_option(effective, "grim_enabled", True)
+                  and str(effective.get("server_type", "PAPER")).upper() != "VANILLA"
+                  and find_grim_jars(paths["plugins"]))
+    updated = dict(state)
+    if not wanted:
+        if state.get("active") or not state:
+            updated = {"active": False, "started_epoch": None, "start_reason": None,
+                       "ended_epoch": now if state.get("active") else state.get("ended_epoch")}
+    elif not view["active"]:
+        updated = {"active": True, "started_epoch": now,
+                   "start_reason": "reactivated" if state else "first_activation"}
+    updated["version"] = 1
+    updated["last_seen_epoch"] = max(now, _number(state.get("last_seen_epoch")) or now)
+    if updated != state:
+        atomic_write_json(path, updated)
+    return _learning_view(updated, now)
+
+
+def _floodgate_prefixes(paths):
+    prefixes = {"."}
+    config = paths["plugins"] / "floodgate" / "config.yml"
+    if config.exists():
+        try:
+            data = safe_load_yaml(config)
+        except Exception:
+            return None
+        prefix = data.get("username-prefix", ".")
+        if not isinstance(prefix, str):
+            return None
+        if prefix:
+            prefixes.add(prefix)
+    return prefixes
+
+
+def _server_property(paths, key):
+    try:
+        text = (paths["data"] / "server.properties").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        match = re.match(r"\s*([^\s=:#!]+)\s*[=:]\s*(.*?)\s*$", line)
+        if match and match.group(1) == key:
+            return match.group(2).strip().lower()
+    return None
+
+
+def _java_client_reason(paths, store, entry, name, now):
+    prefixes = _floodgate_prefixes(paths)
+    if prefixes is None:
+        return "bedrock_prefix_unknown"
+    if any(name.lower().startswith(prefix.lower()) for prefix in prefixes if prefix):
+        return "bedrock_floodgate_prefix"
+    sample = entry.get("context") if isinstance(entry.get("context"), dict) else None
+    uuid_value = str(entry.get("uuid") or "").lower()
+    known_uuids = {uuid_value, str((sample or {}).get("uuid") or "")} - {""}
+    if any(value.startswith(FLOODGATE_UUID_PREFIX) for value in known_uuids):
+        return "bedrock_floodgate_uuid"
+    if name.lower() in store["bedrock_names"]:
+        return "bedrock_geyser_detected"
+    if sample and (sample.get("floodgate") is True or sample.get("geyser") is True or sample.get("platform") == "bedrock"):
+        return "bedrock_bridge_reported"
+    if not uuid_value:
+        return "java_unconfirmed_no_uuid"
+    try:
+        version = uuid.UUID(uuid_value).version
+    except ValueError:
+        return "java_unconfirmed_no_uuid"
+    if version != 4:
+        return "java_unconfirmed_uuid_version"
+    if _server_property(paths, "online-mode") != "true":
+        return "java_unconfirmed_offline_mode"
+    sample_epoch = _number((sample or {}).get("epoch"))
+    login_epoch = _number(entry.get("login_epoch")) or 0
+    if (sample_epoch is None or sample_epoch < login_epoch
+            or now - sample_epoch > SANCTION_CONTEXT_LIMITS["context_sample_max_age_seconds"]
+            or sample_epoch > now + SANCTION_CONTEXT_LIMITS["clock_tolerance_seconds"]):
+        return "client_context_missing"
+    if (sample.get("platform") != "java" or sample.get("floodgate") is not False
+            or sample.get("geyser") is not False or sample.get("uuid") != uuid_value):
+        return "java_unconfirmed"
+    return None
+
+
+def _bypass_reason(paths, entry, name):
+    try:
+        ops = json.loads((paths["data"] / "ops.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "bypass_unconfirmed"
+    if not isinstance(ops, list):
+        return "bypass_unconfirmed"
+    uuid_value = str(entry.get("uuid") or "").lower()
+    for item in ops:
+        if not isinstance(item, dict):
+            return "bypass_unconfirmed"
+        if str(item.get("name") or "").lower() == name.lower() or (uuid_value and str(item.get("uuid") or "").lower() == uuid_value):
+            return "bypass_operator"
+    sample = entry.get("context") or {}
+    if sample.get("exempt") is True or sample.get("op") is True:
+        return "bypass_exempt"
+    if sample.get("exempt") is not False or sample.get("op") is not False:
+        return "bypass_unconfirmed"
+    return None
+
+
+def _lag_reason(store, entry, now):
+    limits = SANCTION_CONTEXT_LIMITS
+    ping = _number((entry.get("context") or {}).get("ping_ms"))
+    if ping is None:
+        return "ping_unconfirmed"
+    if ping > limits["maximum_ping_ms"]:
+        return "ping_high"
+    lag_epoch = _number(store["server"].get("lag_epoch"))
+    if lag_epoch is not None and now - lag_epoch <= limits["lag_quiet_seconds"]:
+        return "server_lag"
+    performance = store["server"].get("performance") if isinstance(store["server"].get("performance"), dict) else {}
+    epoch = _number(performance.get("epoch"))
+    tps = _number(performance.get("tps"))
+    if (epoch is None or tps is None or now - epoch > limits["performance_sample_max_age_seconds"]
+            or epoch > now + limits["clock_tolerance_seconds"]):
+        return "lag_unconfirmed"
+    mspt = _number(performance.get("mspt"))
+    if tps < limits["minimum_tps"] or (mspt is not None and mspt > limits["maximum_mspt"]):
+        return "server_lag"
+    return None
+
+
+def _grace_starts(entry):
+    starts = [("join", _number(entry.get("join_epoch")))]
+    starts += [(str(item.get("kind")), _number(item.get("epoch"))) for item in entry.get("grace") or [] if isinstance(item, dict)]
+    return [(kind, epoch) for kind, epoch in starts if epoch is not None]
+
+
+def _grace_reason(entry, now):
+    grace = GRIM_CONTEXT_POLICY["join_respawn_world_grace_seconds"]
+    for kind in ("join", "respawn", "world_change"):
+        if any(start_kind == kind and now - epoch < grace for start_kind, epoch in _grace_starts(entry)):
+            return f"{kind}_grace"
+    return None
+
+
+def _world_backup_reason(paths):
+    try:
+        runtime = Path(os.environ.get("RUNTIME_DATA_DIR", "/data"))
+        if not runtime.is_dir():
+            return "world_state_unknown"
+        if ((runtime / ".ha-world-operation-lock").exists() or (runtime / ".ha-world-trash-journal.json").exists()
+                or any(runtime.glob(".ha-world-activation-*.json"))):
+            return "world_change_active"
+        if Path(os.environ.get("MINECRAFT_PENDING_SLOT_FILE", "/tmp/ha-minecraft-pending-slot")).exists():
+            return "world_change_active"
+        queue = Path(os.environ.get("MINECRAFT_COMMAND_DIR", "/tmp/ha-minecraft-commands"))
+        for path in (sorted(queue.glob("*.json")) if queue.is_dir() else []):
+            try:
+                command = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue  # Consumed by the controller meanwhile.
+            except ValueError:
+                return "world_state_unknown"
+            if not isinstance(command, dict):
+                return "world_state_unknown"
+            if command.get("action") in {"world.activate", "world_slot"}:
+                return "world_change_active"
+        backup_dir = Path(os.environ.get("BACKUP_DIR", str(paths["data"] / "backups")))
+        if (backup_dir / ".operation-lock").exists():
+            return "backup_active"
+        control = Path(os.environ.get("MINECRAFT_CONTROL_STATE_FILE", "/tmp/ha-minecraft-control-state"))
+        state = control.read_text(encoding="utf-8").strip() if control.is_file() else ""
+    except OSError:
+        return "world_state_unknown"
+    return None if state == "running" else "server_state_unconfirmed"
+
+
+def _evidence_reason(entry, now):
+    policy = GRIM_CONTEXT_POLICY
+    tolerance = SANCTION_CONTEXT_LIMITS["clock_tolerance_seconds"]
+    grace = policy["join_respawn_world_grace_seconds"]
+    starts = [epoch for _kind, epoch in _grace_starts(entry)]
+    login_epoch = _number(entry.get("login_epoch")) or 0
+    events = []
+    for item in entry.get("violations") or []:
+        epoch = _number(item.get("epoch")) if isinstance(item, dict) else None
+        if epoch is None:
+            continue
+        if epoch > now + tolerance:
+            return "clock_rollback"
+        if now - epoch > policy["horizon_seconds"] or epoch < login_epoch:
+            continue
+        if any(0 <= epoch - start < grace for start in starts):
+            continue  # Violations during join/respawn/world-change grace never count.
+        events.append((epoch, item.get("family")))
+    if not events:
+        return "no_evidence"
+    if now - max(epoch for epoch, _family in events) > policy["maximum_event_age_seconds"]:
+        return "event_stale"
+    windows = {int(max(0.0, now - epoch) // policy["window_seconds"]) for epoch, _family in events}
+    if len(windows) < policy["minimum_windows"]:
+        return "insufficient_windows"
+    if len({family for _epoch, family in events if family}) < policy["minimum_check_families"]:
+        return "insufficient_check_families"
+    return None
+
+
+def _sanction_context_reason(paths, options, player, now):
+    try:
+        effective = effective_anticheat_config(options)
+    except ValueError:
+        return "profile_invalid"
+    if effective["anticheat_profile"] != "strict":
+        return "profile_not_strict"
+    if not (effective["security_enabled"] and bool_option(effective, "grim_enabled", True) and effective["grim_kick_enabled"]):
+        return "grim_kick_disabled"
+    name = safe_player(player)
+    if not name:
+        return "invalid_player"
+    # Grim failed to start (e.g. server version too new): no sanctions on stale/foreign signals.
+    if parse_grim_runtime_status(paths).get("healthy") is False:
+        return "grim_not_running"
+    learning = observe_learning_phase(paths, effective, now)
+    if learning["reason"] == "clock_rollback":
+        return "clock_rollback"
+    if not learning["active"]:
+        return "learning_phase_inactive"
+    if not learning["complete"]:
+        return "learning_phase_active"
+    store = read_sanction_context(paths)
+    entry = store["players"].get(name.lower())
+    if not isinstance(entry, dict) or not entry.get("online") or _number(entry.get("join_epoch")) is None:
+        return "player_session_unknown"
+    for check in (lambda: _java_client_reason(paths, store, entry, name, now),
+                  lambda: _bypass_reason(paths, entry, name),
+                  lambda: _lag_reason(store, entry, now),
+                  lambda: _grace_reason(entry, now),
+                  lambda: _world_backup_reason(paths),
+                  lambda: _evidence_reason(entry, now)):
+        reason = check()
+        if reason:
+            return reason
+    return "context_confirmed"
+
+
+@security_locked(0)
+def sanction_context_ready(paths, options, player):
+    """Etappe 3 gate of the shared sanction path; fail closed on any missing signal.
+
+    Returns a SanctionContextDecision (dict, truthy only if every context is
+    positively confirmed) with a machine readable ``reason``. Xray never reaches it.
+    """
+    now = float(security_now())
+    reason = _sanction_context_reason(paths, options, player, now)
+    return SanctionContextDecision(ready=reason == "context_confirmed", reason=reason,
+                                   player=safe_player(player), evaluated_epoch=now)
+
+
+def sanction_context_status(options, paths):
+    """Read-only summary for status/logs; no UI is attached in this stage."""
+    return {"learning_phase": learning_phase_status(paths),
+            "policy": dict(GRIM_CONTEXT_POLICY),
+            "limits": dict(SANCTION_CONTEXT_LIMITS),
+            "reason_codes": sorted(SANCTION_CONTEXT_REASONS)}
 
 
 def runtime_data_paths(options, paths):
@@ -241,6 +841,8 @@ def data_paths(data_dir):
         "combination_stats": state / "security-combination-stats.json",
         "xray_state": state / "xray-suspicion.json",
         "xray_rules": state / "xray-rules.json",
+        "sanction_context": state / "sanction-context.json",
+        "learning_phase": state / "sanction-learning.json",
         "backups": state / "backups",
         "plugin_backups": plugins / ".security-backups",
         "punishments": plugins / "GrimAC" / "punishments.yml",
@@ -457,24 +1059,36 @@ def find_grim_jars(directory):
 
 
 def grim_initial_config(content, options):
-    """Use this exact build's defaults only; never replace a user's punishments."""
+    """Use this exact build's defaults only; never replace a user's punishments.
+
+    Template: legacy root ``punishments.yml``, else Grim 2.3.74 ``punishments/en.yml``.
+    Only ``[setback]`` and ``[log]`` template commands are kept. The addon's own
+    private ``[alert]`` line (the only source of the log lines the event evaluation
+    parses) replaces the template alert; kick/ban/console/[webhook]/[proxy] never pass.
+    """
     with zipfile.ZipFile(io.BytesIO(content)) as jar:
-        if "punishments.yml" not in jar.namelist():
+        names = set(jar.namelist())
+        template = next((name for name in ("punishments.yml", "punishments/en.yml") if name in names), None)
+        if template is None:
             return {}
-        if jar.getinfo("punishments.yml").file_size > MAX_YAML_BYTES:
+        if jar.getinfo(template).file_size > MAX_YAML_BYTES:
             raise ValueError("Grim punishment template too large")
-        document = yaml.safe_load(jar.read("punishments.yml"))
+        document = yaml.safe_load(jar.read(template))
     if not isinstance(document, dict) or not isinstance(document.get("Punishments"), dict):
         raise ValueError("Invalid Grim punishment template")
     policy = effective_anticheat_config(options)
     for category in document["Punishments"].values():
+        if not isinstance(category, dict):
+            raise ValueError("Invalid Grim punishment template")
         category["remove-violations-after"] = 300
         commands = []
-        for command in category.get("commands", []):
-            action = str(command).split(" ", 1)[-1].strip()
-            # Preserve native setbacks; add only private Grim alerts.
-            if action == "[setback]":
-                commands.append(command)
+        template_commands = category.get("commands") or []
+        if not isinstance(template_commands, list):
+            raise ValueError("Invalid Grim punishment template")
+        for command in template_commands:
+            match = re.fullmatch(r"\s*(\d+:\d+)\s+(\[setback\]|\[log\])\s*", str(command))
+            if match:
+                commands.append(f"{match.group(1)} {match.group(2)}")
         commands.append(f"{policy['grim_public_alert_threshold']}:{policy['grim_public_alert_interval']} [alert]")
         category["commands"] = commands
     return {"punishments.yml": dump_yaml(document)}
@@ -713,6 +1327,7 @@ def parse_grim_runtime_status(paths):
         "runtime_detection": "unknown",
         "detected_server_version_by_grim": None,
         "runtime_error": None,
+        "runtime_reason": None,
         "runtime_warnings": [],
         "grim_reported_update": parse_grim_update_from_log(text),
         "runtime_version": None,
@@ -766,6 +1381,11 @@ def parse_grim_runtime_status(paths):
             status["runtime_error"] = "Grim commands could not be registered"
         else:
             status["runtime_error"] = "Grim runtime check failed"
+        if (("packet_manager" in critical_hits or "commands" in critical_hits)
+                and re.search(GRIM_SERVER_TOO_NEW_PATTERN, text)):
+            status["runtime_detection"] = "server_too_new"
+            status["runtime_reason"] = "server_version_too_new"
+            status["runtime_error"] = GRIM_SERVER_TOO_NEW_TEXT
         status["runtime_warnings"] = [line[-300:] for line in grim_lines if any(re.search(pattern, line, re.IGNORECASE) for pattern in CRITICAL_GRIM_PATTERNS.values())]
     elif (status["plugin_discovered"] and status["loaded"] and status["enabled"]
           and status["packet_manager_active"] is True):
@@ -1636,12 +2256,16 @@ def evaluate_grim_sanction(paths, options, player, *, vl=None, key="", confidenc
                 return {"executed": False, "reason": "rule_disabled"}
             if not rule.get("autokick", False):
                 return {"executed": False, "reason": "rule_autokick_disabled"}
-        if not sanction_context_ready(paths, options, player):
-            return {"executed": False, "reason": "context_gate_pending_etappe3"}
+        gate = sanction_context_ready(paths, options, player)
+        if not gate:
+            context_reason = gate.get("reason") if isinstance(gate, dict) else None
+            return {"executed": False, "reason": "context_not_confirmed",
+                    "context_reason": context_reason or "context_not_confirmed"}
         if not safe_player(player):
             return {"executed": False, "reason": "invalid_player"}
-        now = time.time()
-        cooldown_seconds = int(rule.get("cooldown_seconds") or root["default_cooldown_seconds"] or 300)
+        now = float(security_now())
+        cooldown_seconds = max(GRIM_CONTEXT_POLICY["cooldown_seconds"],
+                               int(rule.get("cooldown_seconds") or root["default_cooldown_seconds"] or 300))
         cooldown_key = f"{player.lower()}|{rule_key}"
         if vl is None and now - float(root["cooldowns"].get(cooldown_key) or 0) < cooldown_seconds:
             return {"executed": False, "reason": "rule_cooldown"}
@@ -1661,6 +2285,7 @@ def evaluate_grim_sanction(paths, options, player, *, vl=None, key="", confidenc
                         "source": "addon", "source_type": "grim", "violation_level": vl,
                         "severity": "high" if result.get("executed") else "low", "confidence": confidence,
                         "details": {"combination": key, "rule": rule_key or "", "reason": result["reason"],
+                                    "context_reason": result.get("context_reason", ""),
                                     "contexts": ", ".join(contexts)}})
     if result.get("executed") and vl is None and key:
         stats = read_combination_stats(paths)
@@ -1829,6 +2454,7 @@ def record_grim_violation(paths, options, parsed, raw_line):
     player_state["events"] = recent[-50:]
     state["last_event"] = event_payload
     write_grim_state(paths, state)
+    record_context_violation(paths, player, check, parsed.get("log_epoch"))
     update_combination_window(paths, options, key, player, event_payload, {"false_positive_contexts": fp_contexts})
     evaluate_grim_threshold_autokick(paths, options, player, vl, fp_contexts, check=check)
     return {"recorded": True, "player": player, "uuid": uuid_value, **scored, "current_score": current, "max_score": player_state["max_score"]}
@@ -2338,10 +2964,19 @@ def xray_runtime_summary(payload):
     )
 
 
+RUNTIME_SUMMARY_REPEAT_SECONDS = 600
+
+
+def runtime_summary_stable_key(summary):
+    # Scan=<Zeitstempel> aendert sich bei jedem Scan und darf nicht verglichen werden.
+    return re.sub(r"Scan=[^,)]*(, |(?=\)))", "", summary)
+
+
 def log_runtime_summary_if_changed(paths, payload):
     summary = xray_runtime_summary(payload)
     if not summary:
         return
+    stable = runtime_summary_stable_key(summary)
     state = read_xray_state(paths)
     # Altzustand ohne last_runtime_summary_stable: aus last_runtime_summary ableiten.
     previous = state.get("last_runtime_summary_stable")
@@ -2355,6 +2990,8 @@ def log_runtime_summary_if_changed(paths, payload):
     if previous == stable and 0 <= now - last_at < RUNTIME_SUMMARY_REPEAT_SECONDS:
         return
     state["last_runtime_summary"] = summary
+    state["last_runtime_summary_stable"] = stable
+    state["last_runtime_summary_at"] = now
     write_xray_state(paths, state)
     log(summary)
 
@@ -2753,6 +3390,7 @@ def collect_grim_log_events(paths, options=None, max_new=100):
         return 0
     cursor = safe_read_json(paths["grim_cursor"], {})
     added = 0
+    now = float(security_now())
     try:
         with log_path.open("rb") as handle:
             stat = os.fstat(handle.fileno())
@@ -2782,8 +3420,13 @@ def collect_grim_log_events(paths, options=None, max_new=100):
                     continue
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 parsed = parse_grim_violation_line(line)
-                if parsed and record_grim_violation(paths, options, parsed, line).get("recorded"):
-                    added += 1
+                if parsed:
+                    # Log time, not processing time: stale/replayed lines never trigger.
+                    parsed["log_epoch"] = log_line_epoch(line, now)
+                    if record_grim_violation(paths, options, parsed, line).get("recorded"):
+                        added += 1
+                elif context_line_candidate(line):
+                    record_context_line(paths, line, now)
             offset = handle.tell()
             cursor.update({"identity": identity, "offset": offset,
                            "anchor": log_cursor_anchor(handle, offset)})
@@ -2816,6 +3459,7 @@ def events_status(options, paths):
     options = effective_anticheat_config(options)
     enabled = bool_option(options, "security_enabled", True) and bool_option(options, "grim_event_log_enabled", True)
     max_entries = int_option(options, "grim_event_log_max_entries", DEFAULT_EVENT_LIMIT, 50, 5000)
+    observe_learning_phase(paths, options)
     if bool_option(options, "security_enabled", True):
         evaluation_paths = runtime_data_paths(options, paths)
         previous = getattr(_security_lock_local, "suppress_events", False)
@@ -2886,7 +3530,7 @@ def punishments_status(options, paths):
             "plugin_kick_actions_detected": plugin_kick,
             "kick_actions_detected": plugin_kick and parse_grim_runtime_status(paths).get("healthy") is True,
             "addon_kick_enabled": False,
-            "addon_kick_blocker": "context_gate_pending_etappe3" if options["grim_kick_enabled"] else "profile_or_option",
+            "addon_kick_blocker": "sanction_context_per_player" if options["grim_kick_enabled"] else "profile_or_option",
             "ban_actions_detected": plugin_ban,
             "last_modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(paths["punishments"].stat().st_mtime)) if paths["punishments"].is_file() else None,
             "last_backup": newest_backup_iso(paths["backups"], "punishments-*.yml"),
@@ -2973,25 +3617,14 @@ def fix_viaversion_placement_rotation(paths):
     yaml.safe_load(text)
     atomic_write_text(config, text)
     status = via_version_status(paths)
-RUNTIME_SUMMARY_REPEAT_SECONDS = 600
-
-
-def runtime_summary_stable_key(summary):
-    # Scan=<Zeitstempel> aendert sich bei jedem Scan und darf nicht verglichen werden.
-    return re.sub(r"Scan=[^,)]*(, |(?=\)))", "", summary)
-
-
     status["placement_rotation_fix_enabled"] = False
     status["compatible_with_grim"] = True
     status["restart_required"] = True
     status["warning"] = None
-    stable = runtime_summary_stable_key(summary)
     return status
 
 
 @security_locked(1)
-    state["last_runtime_summary_stable"] = stable
-    state["last_runtime_summary_at"] = now
 def prepare_security(options, paths):
     options = effective_anticheat_config(options)
     paths["state"].mkdir(parents=True, exist_ok=True)
@@ -3108,6 +3741,7 @@ def get_security_status(options, paths):
     stored["autokick"] = autokick_status(options, paths)
     stored["via_version"] = via_version_status(paths)
     stored["bedrock_compatibility"] = bedrock_compatibility(options, paths)
+    stored["sanction_context"] = sanction_context_status(options, paths)
     warnings = []
     for section in ("anti_xray", "grim", "punishments"):
         value = stored.get(section)
