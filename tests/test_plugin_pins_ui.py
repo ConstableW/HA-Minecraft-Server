@@ -51,7 +51,7 @@ class FakeApi:
         if self.offline:
             raise urllib.error.URLError("offline")
         for project, versions in (("geyser", self.geyser), ("floodgate", self.floodgate)):
-            if url == f"{GEY}{project}/versions":
+            if url == f"{GEY}{project}":
                 return {"project_id": project, "versions": list(versions) + ["2.99.0-SNAPSHOT"]}
             for version in versions:
                 if url == f"{GEY}{project}/versions/{version}/builds":
@@ -64,10 +64,10 @@ class FakeApi:
         if url.startswith("https://api.modrinth.com/v2/project/HYKaKraK/version?"):
             releases = []
             for version in self.packetevents:
-                vid = "pe" + version.replace(".", "")
+                vid = ("pe" + version.replace(".", "")).ljust(6, "0")
                 name = f"packetevents-spigot-{version}.jar"
                 releases.append({
-                    "id": vid, "version_number": version, "version_type": "release", "loaders": ["paper", "spigot"],
+                    "id": vid, "version_number": version + "+spigot", "version_type": "release", "loaders": ["paper", "spigot"],
                     "files": [{"url": f"https://cdn.modrinth.com/data/HYKaKraK/versions/{vid}/{name}", "filename": name,
                                "primary": True, "hashes": {"sha512": hashlib.sha512(name.encode()).hexdigest()}}],
                 })

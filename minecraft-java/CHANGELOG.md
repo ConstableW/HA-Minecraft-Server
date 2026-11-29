@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Fix Geyser/Floodgate version checks using the GeyserMC project endpoint; distinguish DNS, timeout, TLS, HTTP status, JSON and response-format failures with one summary log line per check.
+- Recognize PacketEvents stable `+spigot` versions, sort numerically and reject incomplete lists older than the built-in pin. Refresh caches created by the previous parser.
+- Read Floodgate SNAPSHOT/build versions from JAR descriptors, with manifest and filename fallbacks; preserve the full installed version in the existing table.
+
 ## 0.8.0
 
 - Reduce add-on log noise with the console noise filter enabled by default, a 20-second Challenge tick, and a shared player-list snapshot valid for 15 seconds.

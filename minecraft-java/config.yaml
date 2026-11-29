@@ -1,5 +1,5 @@
 name: Minecraft Java Server
-version: "0.8.0"
+version: "0.8.1"
 slug: minecraft_java
 description: Paper, Purpur, or Vanilla Minecraft Java server for Home Assistant OS
 url: https://github.com/local/minecraftserver-hassos/tree/main/minecraft-java

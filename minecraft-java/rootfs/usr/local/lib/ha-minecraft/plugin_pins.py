@@ -20,6 +20,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -37,6 +39,7 @@ PINS_FILE = HERE / "plugin_pins.json"
 OVERRIDE_NAME = "plugin_pins_override.json"
 SETTINGS_NAME = "plugin_pins_settings.json"
 CHECK_NAME = "plugin_pins_check.json"
+CHECK_SCHEMA = 2  # Recheck results produced by the old endpoint/version parser.
 STATE_NAME = "plugin_pins_state.json"
 BACKUP_DIR_NAME = "plugin-pin-backups"
 
@@ -79,6 +82,11 @@ AUTO_UPDATE_MODES = ("off", "patch")
 ERR_HASH = "Prüfwert stimmt nicht, nichts installiert"
 ERR_DOWNLOAD = "Download fehlgeschlagen, vorhandene Datei bleibt"
 ERR_UNREACHABLE = "Quelle nicht erreichbar"
+ERR_DNS = "DNS-Auflösung fehlgeschlagen"
+ERR_TIMEOUT = "Zeitüberschreitung der Quelle"
+ERR_TLS = "TLS-Verbindung fehlgeschlagen"
+ERR_PARSE = "Antwort nicht lesbar (Parsefehler)"
+ERR_OLDER = "Versionsliste älter als Pin"
 ERR_UNUSABLE = "Antwort der Quelle unbrauchbar (kein gültiger Prüfwert)"
 ERR_BACKUP = "Backup fehlgeschlagen, nichts installiert"
 
@@ -302,8 +310,10 @@ def http_json(url, timeout=FETCH_TIMEOUT):
 
 def _geyser_versions(pid, fetch_json):
     project = META[pid]["project"]
-    data = fetch_json(f"https://download.geysermc.org/v2/projects/{project}/versions")
-    items = data.get("versions") if isinstance(data, dict) else data
+    data = fetch_json(f"https://download.geysermc.org/v2/projects/{project}")
+    if not isinstance(data, dict) or data.get("project_id") != project:
+        raise ValueError("falsches Projekt")
+    items = data.get("versions")
     if not isinstance(items, list):
         raise ValueError("keine Versionsliste")
     found = set()
@@ -359,18 +369,30 @@ def _modrinth_entries(pid, fetch_json):
     for release in releases:
         if not isinstance(release, dict) or release.get("version_type") != "release":
             continue
-        if not set(release.get("loaders") or []) & MODRINTH_LOADERS:
+        loaders = release.get("loaders")
+        if not isinstance(loaders, list) or not any(loader in MODRINTH_LOADERS for loader in loaders if isinstance(loader, str)):
             continue
-        version = str(release.get("version_number") or "").lstrip("vV")
+        # Modrinth labels current stable Spigot artifacts "2.14.0+spigot".
+        # Only this platform suffix is accepted; prereleases remain excluded.
+        match = re.fullmatch(r"[vV]?(\d+(?:\.\d+){1,3})(?:\+spigot)?", str(release.get("version_number") or ""))
+        if not match:
+            continue
+        version = match.group(1)
         release_id = str(release.get("id") or "")
-        for item in release.get("files") or []:
+        files = release.get("files")
+        if not isinstance(files, list):
+            continue
+        for item in files:
             if not isinstance(item, dict) or not PACKETEVENTS_FILE_RE.fullmatch(str(item.get("filename") or "")):
+                continue
+            hashes = item.get("hashes")
+            if not isinstance(hashes, dict):
                 continue
             try:
                 entry = validate_entry(pid, {
                     "version": version, "build": "modrinth:" + release_id, "url": item.get("url"),
                     "filename": item.get("filename"), "hash_algorithm": "sha512",
-                    "hash": (item.get("hashes") or {}).get("sha512")})
+                    "hash": hashes.get("sha512")})
             except ValueError:
                 continue
             entries.setdefault(version, entry)
@@ -380,9 +402,26 @@ def _modrinth_entries(pid, fetch_json):
     return entries
 
 
+class SourceOlderThanPin(ValueError):
+    pass
+
+
 def _error_text(exc):
-    if isinstance(exc, (OSError, TimeoutError)):  # URLError, HTTPError, Timeout
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"Quelle: HTTP {exc.code}"
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, socket.gaierror):
+        return ERR_DNS
+    if isinstance(reason, TimeoutError):
+        return ERR_TIMEOUT
+    if isinstance(reason, ssl.SSLError):
+        return ERR_TLS
+    if isinstance(exc, OSError):
         return ERR_UNREACHABLE
+    if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+        return ERR_PARSE
+    if isinstance(exc, SourceOlderThanPin):
+        return ERR_OLDER
     return ERR_UNUSABLE
 
 
@@ -396,6 +435,9 @@ def check_source(pid, fetch_json):
         entries = _modrinth_entries(pid, fetch_json)
         versions = sorted(entries, key=version_tuple, reverse=True)
         latest = entries[versions[0]]
+        if is_newer(builtin_entry(pid)["version"], latest["version"]):
+            # A truncated/changed source is an error, never a successful downgrade.
+            raise SourceOlderThanPin(ERR_OLDER)
     versions = versions[:MAX_VERSIONS]
     return {"ok": True, "error": "", "latest": latest, "versions": versions,
             "entries": {v: e for v, e in entries.items() if v in versions}}
@@ -408,7 +450,7 @@ _OVERRIDE_LOCK = threading.Lock()
 
 def load_check(data_dir):
     data = read_json(Path(data_dir) / CHECK_NAME, {})
-    if not isinstance(data, dict) or not isinstance(data.get("plugins"), dict):
+    if not isinstance(data, dict) or data.get("schema") != CHECK_SCHEMA or not isinstance(data.get("plugins"), dict):
         return {"checked_at": 0, "plugins": {}}
     try:
         checked_at = float(data.get("checked_at") or 0)
@@ -434,7 +476,7 @@ def run_check(data_dir, fetch_json=None, now=None):
     fetch_json = fetch_json or http_json
     now = time.time() if now is None else now
     with _CHECK_LOCK:
-        result = {"checked_at": now, "plugins": {}}
+        result = {"schema": CHECK_SCHEMA, "checked_at": now, "plugins": {}}
         unreachable = {}
         summary = []
         for pid in ORDER:
@@ -445,7 +487,8 @@ def run_check(data_dir, fetch_json=None, now=None):
                 record = check_source(pid, fetch_json)
                 summary.append(f"{META[pid]['label']} {record['latest']['version']}")
             except Exception as exc:
-                if isinstance(exc, (OSError, TimeoutError)):
+                # An HTTP error belongs to this endpoint, not the entire host.
+                if isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError):
                     unreachable[source] = exc
                 record = {"ok": False, "error": _error_text(exc), "latest": None, "versions": [], "entries": {}}
                 summary.append(f"{META[pid]['label']} {record['error']}")
@@ -756,18 +799,33 @@ def file_fingerprint(path):
         return None
 
 
+def installed_version_number(value):
+    """Comparable numeric part; retain the complete descriptor value for display."""
+    match = re.fullmatch(r"[vV]?(\d+(?:\.\d+){1,3})(?:[-+][A-Za-z0-9._+-]+)?(?: \([A-Za-z0-9._+-]+\))?", str(value))
+    return match.group(1) if match else None
+
+
 def jar_version(path):
-    """Nur den begrenzten Deskriptor lesen, nicht die ganze JAR bei jedem Seitenaufruf."""
+    """Read bounded descriptors/manifest; preserve SNAPSHOT and build information."""
     try:
         with zipfile.ZipFile(path) as jar:
-            for name in ("paper-plugin.yml", "plugin.yml"):
+            for name in ("paper-plugin.yml", "plugin.yml", "META-INF/MANIFEST.MF"):
                 if name not in jar.namelist() or jar.getinfo(name).file_size > 512 * 1024:
                     continue
-                data = yaml.safe_load(jar.read(name))
-                version = str(data.get("version") or "") if isinstance(data, dict) else ""
-                match = re.fullmatch(r"(\d+(?:\.\d+){1,3})(?:[-+][A-Za-z0-9._-]+)?", version)
-                if match:
-                    return match.group(1)
+                try:
+                    raw = jar.read(name).decode("utf-8")
+                    if name.endswith(".MF"):
+                        # Manifest continuation lines start with a single space.
+                        main = raw.replace("\r\n", "\n").replace("\n ", "").split("\n\n", 1)[0]
+                        fields = dict(line.split(": ", 1) for line in main.splitlines() if ": " in line)
+                        version = fields.get("Implementation-Version", "").strip()
+                    else:
+                        data = yaml.safe_load(raw)
+                        version = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
+                    if len(version) <= 160 and installed_version_number(version):
+                        return version
+                except (ValueError, yaml.YAMLError):
+                    continue
     except (OSError, ValueError, zipfile.BadZipFile, yaml.YAMLError):
         pass
     return None
@@ -818,7 +876,7 @@ def status_rows(data_dir):
             code, text = "error", install_error
         elif check_error:
             code, text = "error", check_error
-        elif chosen or (installed_version is not None and installed_version != pin["version"]):
+        elif chosen or (installed_version is not None and installed_version_number(installed_version) != pin["version"]):
             code, text = "differs", "weicht vom Add-on ab"
         elif update:
             code, text = "update", "Update verfügbar"
