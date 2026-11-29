@@ -26,21 +26,12 @@ sensor.minecraft_players_online
 sensor.minecraft_latency
 sensor.minecraft_backup_count
 sensor.minecraft_active_world
-sensor.minecraft_world_1_name
+sensor.minecraft_active_slot
 ```
 
 7. Replace the Minecraft dashboard raw YAML with `dashboards/minecraft-dashboard.yaml`.
 
-The package also adds world switcher scripts:
-
-```text
-script.minecraft_switch_world_1
-script.minecraft_switch_world_2
-script.minecraft_switch_world_3
-script.minecraft_switch_custom_world
-```
-
-Each script writes `/media/minecraft-java/dashboard-command.yaml` and restarts the add-on. On startup the add-on imports the command, updates `world_slot`, removes the command file, and tries to write the new option back to the Home Assistant add-on UI.
+World switching is handled by the add-on MQTT Discovery exporter through `select.minecraft_java_server_minecraft_world`. The manual YAML package only exposes read-only helper sensors.
 
 ## Why this is needed
 

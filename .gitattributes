@@ -1,0 +1,21 @@
+* text=auto
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.html text eol=lf
+.yamllint text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+minecraft-java/rootfs/usr/local/bin/ha-minecraft text eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.jar binary
+*.zip binary

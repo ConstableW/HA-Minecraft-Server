@@ -9,8 +9,9 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
+import threading
 import time
-import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,20 +19,38 @@ from urllib import error, request
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
+# Load relative to this file, including when imported by file path by tools/tests.
+_jar_spec = importlib.util.spec_from_file_location(
+    "plugin_browser_jar", Path(__file__).with_name("plugin_browser_jar.py")
+)
+_jar_helpers = importlib.util.module_from_spec(_jar_spec)
+_jar_spec.loader.exec_module(_jar_helpers)
+# Preserve the existing public helper names for callers.
+safe_plugin_name = _jar_helpers.safe_plugin_name
+jar_plugin_descriptor = _jar_helpers.jar_plugin_descriptor
+parse_multipart = _jar_helpers.parse_multipart
+
+
 DATA_DIR = Path(os.environ.get("MINECRAFT_DATA_DIR", "/media/minecraft-java")).resolve()
 SENSOR_MODULE = Path(os.environ.get("MINECRAFT_SENSOR_MODULE", "/usr/local/share/ha-minecraft/home-assistant/minecraft_server_sensor.py"))
 OPTIONS_CONFIG_MODULE = Path(os.environ.get("MINECRAFT_OPTIONS_CONFIG_MODULE", "/usr/local/lib/ha-minecraft/options_config.py"))
 SECURITY_MODULE = Path(os.environ.get("MINECRAFT_SECURITY_MODULE", "/usr/local/lib/ha-minecraft/security.py"))
+WORLD_MANAGER_MODULE = Path(os.environ.get("MINECRAFT_WORLD_MANAGER_MODULE", "/usr/local/lib/ha-minecraft/world_manager.py"))
+CHALLENGE_MODULE = Path(os.environ.get("MINECRAFT_CHALLENGE_MODULE", "/usr/local/lib/ha-minecraft/challenge_machine.py"))
+PERMISSIONS_MODULE = Path(os.environ.get("MINECRAFT_PERMISSIONS_MODULE", "/usr/local/lib/ha-minecraft/permissions_manager.py"))
+CHALLENGE_API_MODULE = Path(os.environ.get("MINECRAFT_CHALLENGE_API_MODULE", "/usr/local/lib/ha-minecraft/challenge_api.py"))
 COMMAND_DIR = Path(os.environ.get("MINECRAFT_COMMAND_DIR", "/tmp/ha-minecraft-commands"))
 STATE_FILE = Path(os.environ.get("MINECRAFT_CONTROL_STATE_FILE", "/tmp/ha-minecraft-control-state"))
 PENDING_SLOT_FILE = Path(os.environ.get("MINECRAFT_PENDING_SLOT_FILE", "/tmp/ha-minecraft-pending-slot"))
 PLAYIT_STATE_FILE = Path(os.environ.get("MINECRAFT_PLAYIT_STATE_FILE", "/tmp/ha-minecraft-playit-state"))
 PLAYIT_ADDRESS_FILE = Path(os.environ.get("MINECRAFT_PLAYIT_ADDRESS_FILE", "/tmp/ha-minecraft-playit-address"))
 AUTO_REFRESH_DISABLED_FILE = Path(os.environ.get("MINECRAFT_AUTO_REFRESH_DISABLED_FILE", "/tmp/ha-minecraft-autorefresh-disabled-until"))
+WORLD_ACTION_LOCK = Path(os.environ.get("MINECRAFT_WORLD_ACTION_LOCK", "/tmp/ha-minecraft-world-action.lock"))
 OPTIONS_YAML = Path(os.environ.get("PERSISTENT_OPTIONS_YAML", str(DATA_DIR / "addon-options.yaml")))
 RUNTIME_OPTIONS_YAML = Path(os.environ.get("RUNTIME_OPTIONS_YAML", "/ha-addon-config/options.yaml"))
 EFFECTIVE_OPTIONS_FILE = Path(os.environ.get("EFFECTIVE_OPTIONS_FILE", "/tmp/ha-minecraft-options.json"))
 SUPERVISOR_OPTIONS_FILE = Path(os.environ.get("SUPERVISOR_OPTIONS_FILE", "/data/options.json"))
+OPTIONS_WRITE_LOCK = threading.Lock()
 FOLDERS = {
     "plugins": DATA_DIR / "plugins",
     "mods": DATA_DIR / "mods",
@@ -39,7 +58,6 @@ FOLDERS = {
 DISABLED_PLUGINS_DIR = DATA_DIR / "plugins-disabled"
 BACKUP_DIR = DATA_DIR / "backups"
 MAX_UPLOAD_BYTES = int(os.environ.get("MINECRAFT_PLUGIN_UPLOAD_LIMIT", str(128 * 1024 * 1024)))
-VALID_WORLD_SLOTS = {"CUSTOM", "WORLD_1", "WORLD_2", "WORLD_3"}
 VALID_GAMEMODES = {"survival", "creative", "adventure", "spectator"}
 QUICK_GIVE_ITEMS = (
     ("64 Steak", "minecraft:cooked_beef", 64),
@@ -127,6 +145,7 @@ INT_FIELDS = {
     "xray_suspicion_alert_threshold",
     "xray_suspicion_window_minutes",
     "xray_suspicion_alert_cooldown_seconds",
+    "rcon_alert_cooldown_seconds",
     "backup_min_interval_minutes",
     "backup_keep_last",
     "backup_interval_hours",
@@ -143,7 +162,6 @@ CONFIG_FORM_FIELDS = [
     "server_name",
     "server_owner",
     "motd",
-    "level_name",
     "allow_create_worlds",
     "gamemode",
     "difficulty",
@@ -177,15 +195,10 @@ CONFIG_FORM_FIELDS = [
     "xray_suspicion_rcon_alerts",
     "xray_suspicion_alert_cooldown_seconds",
     "xray_suspicion_rcon_save_before_scan",
-    "world_1_name",
-    "world_1_server_name",
-    "world_1_owner",
-    "world_2_name",
-    "world_2_server_name",
-    "world_2_owner",
-    "world_3_name",
-    "world_3_server_name",
-    "world_3_owner",
+    "rcon_alert_target",
+    "rcon_alert_players",
+    "rcon_alert_min_severity",
+    "rcon_alert_cooldown_seconds",
     "plugins_enabled",
     "plugin_browser_enabled",
     "mqtt_enabled",
@@ -211,13 +224,108 @@ CONFIG_FORM_FIELDS = [
 ]
 
 
-def safe_plugin_name(name):
-    name = Path(name).name.strip()
-    if not name or not name.lower().endswith(".jar"):
-        return ""
-    if not re.fullmatch(r"[A-Za-z0-9._+ -]+\.jar", name):
-        return ""
-    return name
+# The approved mockup lists 16 groups (4 + 4 + 4 + 2 + 2).
+ADMIN_CONFIG_GROUPS = (
+    ('Server', 'grunddaten', 'Grunddaten', (
+        'server_name',
+        'server_owner',
+        'motd',
+    )),
+    ('Server', 'spiel', 'Spiel', (
+        'gamemode',
+        'difficulty',
+        'max_players',
+        'allow_create_worlds',
+        'block_disruptive_actions_when_players_online',
+    )),
+    ('Server', 'software', 'Software & Speicher', (
+        'server_type',
+        'minecraft_version',
+        'memory_initial',
+        'memory_max',
+    )),
+    ('Server', 'autostart', 'Autostart & Autopause', (
+        'server_autostart',
+        'enable_autopause',
+        'idle_shutdown_minutes',
+    )),
+    ('Netzwerk', 'bedrock', 'Bedrock / Geyser', (
+        'bedrock_enabled',
+        'bedrock_port',
+    )),
+    ('Netzwerk', 'playit', 'Playit-Tunnel', (
+        'playit_enabled',
+        'playit_secret',
+        'playit_public_address',
+    )),
+    ('Netzwerk', 'mqtt', 'MQTT', (
+        'mqtt_enabled',
+        'mqtt_status_interval',
+    )),
+    ('Netzwerk', 'rcon', 'RCON', (
+        'enable_rcon',
+        'rcon_password',
+        'rcon_message_stop_announcement',
+        'rcon_message_stop_save',
+        'rcon_message_backup_save',
+    )),
+    ('Sicherheit', 'anti-xray', 'Anti-Xray', (
+        'security_enabled',
+        'anti_xray_enabled',
+        'anti_xray_engine_mode',
+        'anti_xray_manage_defaults',
+        'anti_xray_manage_nether',
+        'anti_xray_manage_end',
+    )),
+    ('Sicherheit', 'grim', 'Grim', (
+        'grim_enabled',
+        'grim_auto_update',
+        'grim_auto_compatible_beta',
+        'grim_update_channel',
+        'grim_punishments_managed',
+        'grim_public_alerts',
+        'grim_public_alert_threshold',
+        'grim_public_alert_interval',
+        'grim_kick_enabled',
+        'grim_kick_threshold',
+        'grim_event_log_enabled',
+        'grim_event_log_max_entries',
+    )),
+    ('Sicherheit', 'xray', 'X-Ray-Verdacht', (
+        'xray_suspicion_enabled',
+        'xray_suspicion_alert_threshold',
+        'xray_suspicion_window_minutes',
+        'xray_suspicion_rcon_alerts',
+        'xray_suspicion_alert_cooldown_seconds',
+        'xray_suspicion_rcon_save_before_scan',
+    )),
+    ('Sicherheit', 'alarm', 'Alarm-Ziele (RCON)', (
+        'rcon_alert_target',
+        'rcon_alert_players',
+        'rcon_alert_min_severity',
+        'rcon_alert_cooldown_seconds',
+    )),
+    ('Daten', 'backup-ausloeser', 'Backup-Auslöser', (
+        'enable_auto_backup',
+        'backup_on_start',
+        'backup_on_shutdown',
+        'backup_on_world_switch',
+        'backup_interval_hours',
+        'backup_min_interval_minutes',
+    )),
+    ('Daten', 'backup-aufbewahrung', 'Backup-Aufbewahrung', (
+        'backup_retention_days',
+        'backup_keep_last',
+    )),
+    ('Zugang', 'admin-zugang', 'Admin-Passwort & Nutzer', (
+        'ingress_admin_password',
+        'ingress_admin_users',
+    )),
+    ('Zugang', 'plugins-browser', 'Plugins & Browser', (
+        'plugins_enabled',
+        'plugin_browser_enabled',
+    )),
+)
 
 
 def folder_key(value):
@@ -237,29 +345,6 @@ def plugin_path(folder, name):
     if root not in path.parents:
         return None
     return path
-
-
-def jar_plugin_descriptor(path):
-    try:
-        with zipfile.ZipFile(path) as jar:
-            names = set(jar.namelist())
-            descriptor_name = next((item for item in ("plugin.yml", "paper-plugin.yml") if item in names), "")
-            if not descriptor_name:
-                return {"name": "", "descriptor": "", "valid": None, "warning": "kein plugin.yml"}
-            text = jar.read(descriptor_name).decode("utf-8", errors="replace")
-            match = re.search(r"(?im)^name:\s*['\"]?([^'\"\r\n#]+)", text)
-            plugin_name = match.group(1).strip() if match else ""
-            warning = ""
-            valid = True
-            if not plugin_name:
-                valid = False
-                warning = "plugin.yml ohne name"
-            elif not re.fullmatch(r"[A-Za-z0-9_.-]+", plugin_name):
-                valid = False
-                warning = "ungueltiger interner Name"
-            return {"name": plugin_name, "descriptor": descriptor_name, "valid": valid, "warning": warning}
-    except (OSError, zipfile.BadZipFile):
-        return {"name": "", "descriptor": "", "valid": False, "warning": "keine gueltige JAR"}
 
 
 def disable_plugin_jar(name):
@@ -295,6 +380,34 @@ def load_security_module():
     return module
 
 
+def load_world_manager_module():
+    spec = importlib.util.spec_from_file_location("world_manager", WORLD_MANAGER_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_challenge_module():
+    spec = importlib.util.spec_from_file_location("challenge_machine", CHALLENGE_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_challenge_api_module():
+    spec = importlib.util.spec_from_file_location("challenge_api", CHALLENGE_API_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_permissions_module():
+    spec = importlib.util.spec_from_file_location("permissions_manager", PERMISSIONS_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_options():
     module = load_options_config_module()
     options = module.PACKAGED_DEFAULTS.copy()
@@ -302,34 +415,144 @@ def load_options():
     runtime = module.read_yaml(RUNTIME_OPTIONS_YAML)
     options.update({key: value for key, value in runtime.items() if value is not None})
     options.update({key: value for key, value in persisted.items() if value is not None})
+    try:
+        world_manager = load_world_manager_module()
+        options = world_manager.reconcile_options(options, DATA_DIR)["options"]
+    except Exception as exc:
+        print(f"[plugin-browser] could not reconcile worlds for UI: {exc}", flush=True)
     return options
 
 
-def write_options(options):
+def prepare_options_file(writer, path, options):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    os.close(fd)
+    temporary = Path(temporary)
+    try:
+        writer(temporary, options)
+        if target.exists():
+            os.chmod(temporary, target.stat().st_mode & 0o777)
+        return temporary
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_options_file(writer, path, options):
+    temporary = prepare_options_file(writer, path, options)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_options(options, *, raise_on_error=True):
+    """Return local/supervisor results; legacy callers still raise on local failure."""
+    # A failed request must not roll back files committed by another request.
+    with OPTIONS_WRITE_LOCK:
+        result = write_options_transaction(options)
+    if not result["saved"] and raise_on_error:
+        raise OSError(result["reason"])
+    return result
+
+
+def write_options_transaction(options):
     module = load_options_config_module()
     cleaned = {key: value for key, value in options.items() if value is not None}
-    module.write_yaml(OPTIONS_YAML, cleaned)
+    result = {
+        "saved": False,
+        "reason": "",
+        "rollback_errors": [],
+        "optional_errors": [],
+        "supervisor": {"status": "not_attempted", "reason": "lokales Speichern fehlgeschlagen"},
+    }
+    targets = (
+        (OPTIONS_YAML, module.write_yaml, True),
+        (RUNTIME_OPTIONS_YAML, module.write_yaml, False),
+        (EFFECTIVE_OPTIONS_FILE, module.write_json, True),
+        (SUPERVISOR_OPTIONS_FILE, module.write_json, False),
+    )
+    staged, originals, replaced = {}, {}, []
     try:
-        module.write_yaml(RUNTIME_OPTIONS_YAML, cleaned)
-    except OSError as exc:
-        print(f"[plugin-browser] could not write runtime options yaml: {exc}", flush=True)
-    module.write_json(EFFECTIVE_OPTIONS_FILE, cleaned)
+        # No destination changes until every available target is serialized.
+        for path, writer, required in targets:
+            try:
+                try:
+                    originals[path] = path.read_bytes()
+                except FileNotFoundError:
+                    originals[path] = None
+                staged[path] = prepare_options_file(writer, path, cleaned)
+            except OSError as exc:
+                if required:
+                    raise
+                result["optional_errors"].append(f"{path}: {exc}")
+        for path, _, required in targets:
+            if path not in staged:
+                continue
+            try:
+                os.replace(staged[path], path)
+                replaced.append(path)
+            except OSError as exc:
+                if required:
+                    raise
+                result["optional_errors"].append(f"{path}: {exc}")
+    except Exception as exc:
+        result["reason"] = str(exc)
+        for path in reversed(replaced):
+            try:
+                if originals[path] is None:
+                    path.unlink()
+                else:
+                    atomic_write_options_file(lambda target, data: target.write_bytes(data), path, originals[path])
+            except OSError as rollback_exc:
+                result["rollback_errors"].append(f"{path}: {rollback_exc}")
+        if result["rollback_errors"]:
+            result["reason"] += "; Wiederherstellung fehlgeschlagen: " + "; ".join(result["rollback_errors"])
+        return result
+    finally:
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)
+        for warning in result["optional_errors"]:
+            print(f"[plugin-browser] optional options file not written: {warning}", flush=True)
+    result["saved"] = True
+    result["supervisor"] = update_supervisor_options(cleaned)
+    return result
+
+
+def acquire_world_action_lock():
     try:
-        module.write_json(SUPERVISOR_OPTIONS_FILE, cleaned)
-    except OSError as exc:
-        print(f"[plugin-browser] could not write local supervisor options json: {exc}", flush=True)
-    update_supervisor_options(cleaned)
+        fd = os.open(WORLD_ACTION_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        os.close(fd)
+        return True
+    except FileExistsError:
+        try:
+            if int(time.time() - WORLD_ACTION_LOCK.stat().st_mtime) > 300:
+                WORLD_ACTION_LOCK.unlink()
+                return acquire_world_action_lock()
+        except OSError:
+            pass
+        return False
+
+
+def release_world_action_lock():
+    try:
+        WORLD_ACTION_LOCK.unlink()
+    except OSError:
+        pass
 
 
 def update_supervisor_options(options):
     token = os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HASSIO_TOKEN")
     if not token:
-        return
+        return {"status": "no_token", "reason": "kein Token vorhanden"}
     body = json.dumps({"options": options}, ensure_ascii=False).encode("utf-8")
     endpoints = [
         "http://supervisor/addons/self/options",
         "http://supervisor/addons/local_minecraft_java/options",
     ]
+    failures = []
     for endpoint in endpoints:
         req = request.Request(
             endpoint,
@@ -344,9 +567,27 @@ def update_supervisor_options(options):
             with request.urlopen(req, timeout=5) as response:
                 if 200 <= response.status < 300:
                     print(f"[plugin-browser] updated supervisor options through {endpoint}", flush=True)
-                    return
+                    return {"status": "applied", "reason": ""}
+                failures.append(f"HTTP {response.status}")
         except (OSError, error.URLError, error.HTTPError) as exc:
             print(f"[plugin-browser] supervisor options update failed at {endpoint}: {exc}", flush=True)
+            failures.append(str(exc))
+    return {"status": "unreachable", "reason": "; ".join(failures)}
+
+
+def admin_save_message(result):
+    if result["saved"]:
+        saved = "Gespeichert."
+    elif result["rollback_errors"]:
+        saved = f"Nicht gespeichert – Wiederherstellung unvollständig: {result['reason']}."
+    else:
+        saved = f"Nicht gespeichert – nichts geändert: {result['reason']}."
+    if result["optional_errors"]:
+        saved += " Optionale Dateien nicht gespeichert: " + "; ".join(result["optional_errors"]) + "."
+    supervisor = result["supervisor"]
+    synced = "übernommen." if supervisor["status"] == "applied" else f"nicht übernommen: {supervisor['reason']}."
+    restart = " Änderungen wirken beim nächsten Serverstart oder Neustart." if result["saved"] else ""
+    return f"Speichern: {saved} Supervisor: {synced}{restart}"
 
 
 def parse_urlencoded_form(handler):
@@ -360,14 +601,18 @@ def parse_urlencoded_form(handler):
     return {key: values[-1] for key, values in parse_qs(body, keep_blank_values=True).items()}
 
 
-def coerce_config_updates(form):
+def coerce_config_updates(form, current_options=None):
     updates = {}
     field_names = CONFIG_FORM_FIELDS
-    if str(form.get("config_keys") or "").strip():
+    if "config_keys" in form:
         requested = [item.strip() for item in str(form.get("config_keys") or "").split(",") if item.strip()]
         allowed = set(CONFIG_FORM_FIELDS)
         field_names = [item for item in requested if item in allowed]
     for key in field_names:
+        # Do not normalize/clamp an unchanged stored value just because it was submitted.
+        if current_options is not None and key not in BOOL_FIELDS and key in form and key in current_options:
+            if str(form[key]) == str(current_options[key]):
+                continue
         if key in BOOL_FIELDS:
             if key in form:
                 updates[key] = str(form.get(key)).strip().lower() not in {"0", "false", "off", "no", ""}
@@ -428,6 +673,8 @@ def coerce_config_updates(form):
         updates["backup_keep_last"] = min(max(int(updates["backup_keep_last"]), 0), 500)
     if "mqtt_status_interval" in updates:
         updates["mqtt_status_interval"] = min(max(int(updates["mqtt_status_interval"]), 5), 3600)
+    if current_options is not None:
+        updates = {key: value for key, value in updates.items() if key not in current_options or value != current_options[key]}
     return updates
 
 
@@ -640,31 +887,17 @@ def op_players():
     return names
 
 
-def resolve_slot_value(config, slot, suffix, fallback_key=""):
-    if slot == "WORLD_1":
-        value = config.get(f"world_1_{suffix}") or ""
-    elif slot == "WORLD_2":
-        value = config.get(f"world_2_{suffix}") or ""
-    elif slot == "WORLD_3":
-        value = config.get(f"world_3_{suffix}") or ""
-    else:
-        value = ""
-    if value:
-        return value
-    return config.get(fallback_key, "") if fallback_key else ""
-
-
 def read_pending_slot():
     try:
-        slot = PENDING_SLOT_FILE.read_text(encoding="utf-8").strip().upper()
+        slot = PENDING_SLOT_FILE.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
-    return slot if slot in VALID_WORLD_SLOTS else ""
+    return slot
 
 
 def write_pending_slot(slot):
-    slot = str(slot or "").strip().upper()
-    if slot not in VALID_WORLD_SLOTS:
+    slot = str(slot or "").strip()
+    if not slot:
         return
     PENDING_SLOT_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = PENDING_SLOT_FILE.with_name(f".{PENDING_SLOT_FILE.name}.{os.getpid()}.tmp")
@@ -682,28 +915,31 @@ def clear_pending_slot():
 def status_payload():
     try:
         module = load_sensor_module()
+        world_manager = load_world_manager_module()
         config_path, config = module.first_config()
         control_state = read_control_state()
-        active_slot = str(config.get("world_slot") or "CUSTOM")
-        active_world = module.resolve_active_world(config)
+        resolved_world = world_manager.resolve(config, DATA_DIR)
+        active_world_id = str(resolved_world.get("id") or config.get("active_world") or resolved_world.get("folder") or "world")
+        active_world = resolved_world.get("folder") or module.resolve_active_world(config)
+        world_health = world_manager.list_world_health(config, DATA_DIR)
         data = {
             "online": False,
             "control_state": control_state,
             "playit_state": read_playit_state(),
             "playit_address": read_playit_address(),
-            "active_slot": active_slot,
+            "active_slot": active_world_id,
+            "active_world_id": active_world_id,
+            "active_world_source": resolved_world.get("source", "dynamic"),
             "active_world": active_world,
-            "active_server_name": resolve_slot_value(config, active_slot, "server_name", "server_name"),
-            "active_owner": resolve_slot_value(config, active_slot, "owner", "server_owner"),
-            "world_count": len(module.list_worlds()),
+            "active_server_name": resolved_world.get("display_name") or config.get("server_name", ""),
+            "active_owner": resolved_world.get("owner") or config.get("server_owner", ""),
+            "world_count": len(world_health),
+            "worlds_dynamic": world_health,
             "plugin_count": module.directory_count(DATA_DIR / "plugins", "*.jar"),
             "mod_count": module.directory_count(DATA_DIR / "mods", "*.jar"),
             "server_type": config.get("server_type", ""),
             "configured_version": config.get("minecraft_version", ""),
             "config_path": str(config_path) if config_path else "not found",
-            "world_1_name": config.get("world_1_name", ""),
-            "world_2_name": config.get("world_2_name", ""),
-            "world_3_name": config.get("world_3_name", ""),
         }
         data.update(module.backup_stats())
         try:
@@ -722,14 +958,16 @@ def status_payload():
             data.update(module.player_model.load_players(module.DATA_DIR, config, data.get("player_sample", "")))
         pending_slot = read_pending_slot()
         if pending_slot:
-            if pending_slot == active_slot:
+            if pending_slot == data.get("active_world_id") or pending_slot.lower() == str(data.get("active_world") or "").lower():
                 clear_pending_slot()
             else:
                 data["pending_slot"] = pending_slot
-                data["active_slot"] = pending_slot
-                data["active_world"] = resolve_slot_value(config, pending_slot, "name", "level_name")
-                data["active_server_name"] = resolve_slot_value(config, pending_slot, "server_name", "server_name")
-                data["active_owner"] = resolve_slot_value(config, pending_slot, "owner", "server_owner")
+                pending_entry = world_manager.find_world(config, DATA_DIR, pending_slot)
+                if pending_entry:
+                    data["active_world_id"] = pending_entry.get("id")
+                    data["active_world"] = pending_entry.get("folder")
+                    data["active_server_name"] = pending_entry.get("display_name")
+                    data["active_owner"] = pending_entry.get("owner", "")
         if data.get("online"):
             data["control_state"] = "running"
         return data
@@ -835,6 +1073,9 @@ def player_intelligence(status, options):
     uuid_names = security.player_names_by_uuid(paths)
     events = security.get_security_events(paths, limit=5000)
     xray_state = security.read_xray_state(paths)
+    grim_state = security.read_grim_state(paths)
+    overview = security.security_overview_status(options, paths)
+    overview_by_player = {str(item.get("player") or ""): item for item in overview.get("players") or [] if isinstance(item, dict)}
     log_info = parse_latest_player_log()
     players = {}
 
@@ -857,6 +1098,14 @@ def player_intelligence(status, options):
                 "checks": {},
                 "current_security_score": 0,
                 "max_security_score": 0,
+                "xray_score_current": 0,
+                "xray_score_max": 0,
+                "grim_score_current": 0,
+                "grim_score_max": 0,
+                "last_security_event": {},
+                "last_grim_event": {},
+                "last_xray_event": {},
+                "last_combination": {},
             },
         )
         if uuid_value and not entry.get("uuid"):
@@ -928,6 +1177,27 @@ def player_intelligence(status, options):
             if last_seen_epoch >= float(max_score_resets.get(name) or 0):
                 entry["max_security_score"] = max(entry["max_security_score"], current_score)
 
+    for name, payload in overview_by_player.items():
+        entry = ensure(name, payload.get("uuid", ""))
+        if not entry:
+            continue
+        entry["current_security_score"] = int(payload.get("security_score_current") or entry.get("current_security_score") or 0)
+        entry["max_security_score"] = int(payload.get("security_score_max") or entry.get("max_security_score") or 0)
+        entry["xray_score_current"] = int(payload.get("xray_score_current") or 0)
+        entry["xray_score_max"] = int(payload.get("xray_score_max") or 0)
+        entry["grim_score_current"] = int(payload.get("grim_score_current") or 0)
+        entry["grim_score_max"] = int(payload.get("grim_score_max") or 0)
+        entry["last_security_event"] = payload.get("last_security_event") or {}
+        entry["last_grim_event"] = payload.get("last_grim_event") or {}
+        entry["last_xray_event"] = payload.get("last_xray_event") or {}
+
+    for payload in (grim_state.get("players") or {}).values():
+        if not isinstance(payload, dict):
+            continue
+        entry = ensure(payload.get("player"), payload.get("uuid", ""))
+        if entry:
+            entry["last_combination"] = payload.get("last_combination") or entry.get("last_combination") or {}
+
     for name, info in log_info.items():
         entry = ensure(name)
         if entry:
@@ -956,6 +1226,56 @@ def sorted_player_intelligence(status, options, sort_key="name", direction="asc"
         "mined": lambda item: int(item.get("mined_total") or 0),
     }
     return sorted(players, key=sorters.get(key, sorters["name"]), reverse=reverse)
+
+
+def challenge_known_accounts(status, options):
+    accounts = []
+    seen = set()
+    for player in sorted_player_intelligence(status, options):
+        name = str(player.get("name") or "").strip()
+        if not name:
+            continue
+        platform = "bedrock" if name.startswith(".") else "java"
+        account = {
+            "platform": platform,
+            "uuid": str(player.get("uuid") or ""),
+            "name": name,
+            "display_name": name,
+            "server_name": name,
+            "last_logon": str(player.get("last_logon") or ""),
+            "status": str(player.get("status") or "offline"),
+            "client": str(player.get("client") or ""),
+        }
+        key = f"{account['platform']}:{account['uuid'] or 'name:' + account['name'].lower()}"
+        if key not in seen:
+            seen.add(key)
+            accounts.append(account)
+    for player in status_players(status):
+        name = str(player.get("server_name") or player.get("name") or player.get("display_name") or "").strip()
+        if not name:
+            continue
+        platform = str(player.get("platform") or ("bedrock" if name.startswith(".") else "java"))
+        account = {
+            "platform": platform,
+            "uuid": str(player.get("uuid") or ""),
+            "name": name,
+            "display_name": str(player.get("display_name") or name),
+            "server_name": name,
+            "status": "online",
+            "client": str(player.get("client") or ""),
+        }
+        key = f"{account['platform']}:{account['uuid'] or 'name:' + account['name'].lower()}"
+        if key not in seen:
+            seen.add(key)
+            accounts.append(account)
+    return accounts
+
+
+def challenge_overview(status, options):
+    challenge = load_challenge_module()
+    paths = challenge.data_paths(DATA_DIR)
+    worlds = status.get("worlds_dynamic") or []
+    return challenge.overview(paths, challenge_known_accounts(status, options), worlds)
 
 
 def read_control_state():
@@ -1028,7 +1348,7 @@ def clear_autorefresh_disabled():
 def enqueue_command(action, **payload):
     COMMAND_DIR.mkdir(parents=True, exist_ok=True)
     command = {"action": action, **payload, "created_at": int(time.time() * 1000)}
-    name = f"command-{command['created_at']}-{os.getpid()}.json"
+    name = f"command-{command['created_at']}-{os.getpid()}-{secrets.token_hex(8)}.json"
     tmp_path = COMMAND_DIR / f".{name}.tmp"
     final_path = COMMAND_DIR / name
     tmp_path.write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
@@ -1128,22 +1448,6 @@ def delete_backup(name):
             pass
 
 
-def parse_multipart(body, boundary):
-    marker = b"--" + boundary
-    for part in body.split(marker):
-        part = part.strip(b"\r\n")
-        if not part or part == b"--" or b"\r\n\r\n" not in part:
-            continue
-        raw_headers, content = part.split(b"\r\n\r\n", 1)
-        if content.endswith(b"\r\n"):
-            content = content[:-2]
-        headers = raw_headers.decode("utf-8", errors="replace")
-        disposition = next((line for line in headers.splitlines() if line.lower().startswith("content-disposition:")), "")
-        filename_match = re.search(r'filename="([^"]*)"', disposition)
-        if filename_match:
-            yield filename_match.group(1), content
-
-
 def field_value(options, key):
     return html.escape(str(options.get(key, "")))
 
@@ -1188,137 +1492,359 @@ def select_input(options, key, label, values):
     return f"<label><span>{html.escape(label)}</span><select name='{key}'>{''.join(items)}</select></label>"
 
 
-def world_config_card(options, index):
-    return f"""
-      <div class="subpanel">
-        <h3>WORLD_{index}</h3>
-        {text_input(options, f"world_{index}_name", "Weltordner")}
-        {text_input(options, f"world_{index}_server_name", "Servername")}
-        {text_input(options, f"world_{index}_owner", "OP / Owner UUID oder Name")}
+def render_worlds_panel(options, status, is_admin=False):
+    worlds = status.get("worlds_dynamic") or []
+    active_id = str(status.get("active_world_id") or options.get("active_world") or "")
+    total_size_mb = round(sum(float(item.get("size_mb") or 0) for item in worlds), 1)
+    latest_backup = html.escape(str(status.get("latest_backup") or "keins"))
+    health = "OK"
+    if any(str(item.get("status")) in {"Missing", "Fehlerhaft", "Versionskonflikt", "Restore ausstehend"} for item in worlds):
+        health = "Warnung"
+    rows = []
+    cards = []
+    for item in worlds:
+        world_id = str(item.get("id") or "")
+        folder = str(item.get("folder") or "")
+        display = str(item.get("display_name") or folder or world_id)
+        status_text = str(item.get("status") or "")
+        status_class = "good" if status_text in {"Aktiv", "Verfuegbar"} else ("warning" if status_text == "Archiviert" else "bad")
+        quoted = quote(world_id)
+        actions = ""
+        if is_admin:
+            if status_text not in {"Aktiv", "Missing", "Fehlerhaft"} and not bool(item.get("archived")):
+                actions += (
+                    f"<form method='post' action='./world_action?action=activate&world={quoted}'>"
+                    "<button type='submit'>Aktivieren</button></form>"
+                )
+            if bool(item.get("archived")):
+                actions += (
+                    f"<form method='post' action='./world_action?action=unarchive&world={quoted}'>"
+                    "<button type='submit'>Reaktivieren</button></form>"
+                )
+            elif status_text != "Aktiv":
+                actions += (
+                    f"<form method='post' action='./world_action?action=archive&world={quoted}' onsubmit=\"return confirm('Welt archivieren?')\">"
+                    "<button class='warning' type='submit'>Archivieren</button></form>"
+                )
+            if status_text != "Aktiv":
+                actions += (
+                    f"<form method='post' action='./world_action?action=delete&world={quoted}' onsubmit=\"return confirm('Welt in den Papierkorb verschieben?')\">"
+                    "<button class='danger' type='submit'>Papierkorb</button></form>"
+                )
+            actions += (
+                f"<form method='post' action='./world_action?action=backup&world={quoted}'>"
+                "<button type='submit'>Backup</button></form>"
+            )
+        common = (
+            f"<td><span class='{status_class}'>{html.escape(status_text)}</span></td>"
+            f"<td>{html.escape(display)}</td>"
+            f"<td><code>{html.escape(folder)}</code></td>"
+            f"<td>{html.escape(str(item.get('owner') or '-'))}</td>"
+            f"<td>{float(item.get('size_mb') or 0):.1f} MB</td>"
+            f"<td>{'Ja' if item.get('nether') else 'Nein'}</td>"
+            f"<td>{'Ja' if item.get('end') else 'Nein'}</td>"
+            f"<td>{html.escape(str(item.get('player_count') or 0))}</td>"
+            f"<td>{html.escape(str(item.get('last_started') or '-'))}</td>"
+            f"<td>{html.escape(str(item.get('last_backup') or '-'))}</td>"
+        )
+        rows.append(f"<tr>{common}<td>{actions}</td></tr>")
+        cards.append(
+            f"""
+      <div class="world-card">
+        <div class="player-head">
+          <div><h3>{html.escape(display)}</h3><div><code>{html.escape(folder)}</code></div></div>
+          <span class="badge {status_class}">{html.escape(status_text)}</span>
+        </div>
+        <div class="grid">
+          <div class="metric"><div class="label">Owner</div><div class="value">{html.escape(str(item.get('owner') or '-'))}</div></div>
+          <div class="metric"><div class="label">Groesse</div><div class="value">{float(item.get('size_mb') or 0):.1f} MB</div></div>
+          <div class="metric"><div class="label">Spieler</div><div class="value">{html.escape(str(item.get('player_count') or 0))}</div></div>
+          <div class="metric"><div class="label">Dimensionen</div><div class="value">N {'Ja' if item.get('nether') else 'Nein'} / E {'Ja' if item.get('end') else 'Nein'}</div></div>
+        </div>
+        <div class="hint">Letzter Start: {html.escape(str(item.get('last_started') or '-'))} · Backup: {html.escape(str(item.get('last_backup') or '-'))}</div>
+        <div class="button-row">{actions}</div>
       </div>"""
-
-
-def render_config_panel(options):
+        )
+    table = "\n".join(rows) or "<tr><td colspan='11' class='empty'>Keine Welten erkannt.</td></tr>"
+    cards_html = "\n".join(cards) or "<div class='empty'>Keine Welten erkannt.</div>"
+    disabled = "" if is_admin else " disabled"
+    admin_tools = ""
+    if is_admin:
+        admin_tools = f"""
+  <div class="panel">
+    <h2>Adminaktionen</h2>
+    <div class="button-row">
+      <form method="post" action="./world_action?action=scan"><button type="submit">Welten scannen</button></form>
+      <form method="post" action="./world_action?action=export"><select name="world">{''.join(f"<option value='{html.escape(str(item.get('id')))}'>{html.escape(str(item.get('display_name') or item.get('folder')))}</option>" for item in worlds)}</select><button type="submit">Export</button></form>
+    </div>
+    <form method="post" action="./world_action?action=create" class="config-form">
+      <h3>Neue Welt registrieren</h3>
+      <div class="form-grid">
+        <label><span>Anzeigename</span><input name="display_name" required></label>
+        <label><span>Ordnername</span><input name="folder" required></label>
+        <label><span>Owner</span><input name="owner"></label>
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="activate"><span>Sofort aktivieren</span></label>
+      </div>
+      <p class="hint">Registriert eine neue Welt in der dynamischen Liste. Wenn der Ordner noch fehlt und Welt-Erstellung erlaubt ist, legt Minecraft ihn beim Start an.</p>
+      <button type="submit"{disabled}>Welt registrieren</button>
+    </form>
+  </div>"""
     return f"""
-  <h1>Konfiguration</h1>
-  <form method="post" action="./save_config" class="config-form">
-    <div class="panel">
-      <h2>Server</h2>
-      <div class="form-grid">
-        {select_input(options, "server_type", "Server-Typ", ["PAPER", "PURPUR", "VANILLA"])}
-        {text_input(options, "minecraft_version", "Minecraft-Version")}
-        {text_input(options, "memory_initial", "RAM Start")}
-        {text_input(options, "memory_max", "RAM Max")}
-        {text_input(options, "server_name", "Fallback Servername")}
-        {text_input(options, "server_owner", "Fallback OP / Owner")}
-        {text_input(options, "motd", "MOTD")}
-        {text_input(options, "level_name", "CUSTOM Weltordner")}
-        {select_input(options, "gamemode", "Gamemode", ["survival", "creative", "adventure", "spectator"])}
-        {select_input(options, "difficulty", "Difficulty", ["peaceful", "easy", "normal", "hard"])}
-        {text_input(options, "max_players", "Max Spieler", "number")}
-        {text_input(options, "idle_shutdown_minutes", "Idle Shutdown nach Minuten", "number")}
-      </div>
-      <div class="checks">
-        {checkbox_input(options, "server_autostart", "Minecraft beim Add-on-Start automatisch starten")}
-        {checkbox_input(options, "allow_create_worlds", "Fehlende Welten automatisch anlegen")}
-        {checkbox_input(options, "block_disruptive_actions_when_players_online", "Neustart und Weltwechsel sperren, wenn Spieler online sind")}
-        {checkbox_input(options, "enable_autopause", "Minecraft automatisch stoppen, wenn keine Spieler online sind")}
-      </div>
+  <h1>Welten</h1>
+  <div class="panel">
+    <div class="grid">
+      <div class="metric"><div class="label">Aktive Welt</div><div class="value">{html.escape(str(status.get('active_world') or '-'))}</div></div>
+      <div class="metric"><div class="label">Welten</div><div class="value">{len(worlds)}</div></div>
+      <div class="metric"><div class="label">Letzte Sicherung</div><div class="value">{latest_backup}</div></div>
+      <div class="metric"><div class="label">Gesamtgroesse</div><div class="value">{total_size_mb:.1f} MB</div></div>
+      <div class="metric"><div class="label">Health</div><div class="value {'good' if health == 'OK' else 'warning'}">{health}</div></div>
     </div>
-    <div class="panel">
-      <h2>Bedrock</h2>
-      <div class="form-grid">
-        {text_input(options, "bedrock_port", "Bedrock UDP-Port", "number")}
+  </div>
+  <div class="panel desktop-worlds">
+    <table>
+      <thead><tr><th>Status</th><th>Name</th><th>Ordner</th><th>Owner</th><th>Groesse</th><th>Nether</th><th>End</th><th>Spieler</th><th>Letzter Start</th><th>Letztes Backup</th><th>Aktionen</th></tr></thead>
+      <tbody>{table}</tbody>
+    </table>
+  </div>
+  <div class="mobile-worlds">{cards_html}</div>
+  {admin_tools}"""
+
+
+def render_config_panel(options, admin_gate=""):
+    fields = {
+        'server_name': text_input(options, "server_name", "Fallback Servername"),
+        'server_owner': text_input(options, "server_owner", "Fallback OP / Owner"),
+        'motd': text_input(options, "motd", "MOTD"),
+        'gamemode': select_input(options, "gamemode", "Gamemode", ["survival", "creative", "adventure", "spectator"]),
+        'difficulty': select_input(options, "difficulty", "Difficulty", ["peaceful", "easy", "normal", "hard"]),
+        'max_players': text_input(options, "max_players", "Max Spieler", "number"),
+        'allow_create_worlds': checkbox_input(options, "allow_create_worlds", "Fehlende Welten automatisch anlegen"),
+        'block_disruptive_actions_when_players_online': checkbox_input(options, "block_disruptive_actions_when_players_online", "Neustart und Weltwechsel sperren, wenn Spieler online sind"),
+        'server_type': select_input(options, "server_type", "Servertyp", ["PAPER", "PURPUR", "VANILLA"]),
+        'minecraft_version': text_input(options, "minecraft_version", "Minecraft-Version"),
+        'memory_initial': text_input(options, "memory_initial", "Speicher anfangs"),
+        'memory_max': text_input(options, "memory_max", "Speicher maximal"),
+        'server_autostart': checkbox_input(options, "server_autostart", "Minecraft beim Add-on-Start automatisch starten"),
+        'enable_autopause': checkbox_input(options, "enable_autopause", "Minecraft automatisch stoppen, wenn keine Spieler online sind"),
+        'idle_shutdown_minutes': text_input(options, "idle_shutdown_minutes", "Idle Shutdown nach Minuten", "number"),
+        'bedrock_enabled': checkbox_input(options, "bedrock_enabled", "Bedrock-Unterstuetzung mit Geyser und Floodgate aktivieren"),
+        'bedrock_port': text_input(options, "bedrock_port", "Bedrock UDP-Port", "number"),
+        'playit_enabled': checkbox_input(options, "playit_enabled", "playit.gg Steuerung im Ingress aktivieren"),
+        'playit_secret': password_input("playit_secret", "playit.gg Secret Key", "Leer lassen = unveraendert"),
+        'playit_public_address': text_input(options, "playit_public_address", "playit.gg Adresse fuer User"),
+        'mqtt_enabled': checkbox_input(options, "mqtt_enabled", "MQTT Discovery und Befehle aktivieren"),
+        'mqtt_status_interval': text_input(options, "mqtt_status_interval", "MQTT Statusintervall", "number"),
+        'enable_rcon': checkbox_input(options, "enable_rcon", "RCON fuer Kick/Ban/Backups aktivieren"),
+        'rcon_password': password_input("rcon_password", "RCON Passwort", "Leer lassen = unveraendert"),
+        'rcon_message_stop_announcement': checkbox_input(options, "rcon_message_stop_announcement", "RCON Stop-Ansage senden"),
+        'rcon_message_stop_save': checkbox_input(options, "rcon_message_stop_save", "RCON save-all beim Stop ausfuehren"),
+        'rcon_message_backup_save': checkbox_input(options, "rcon_message_backup_save", "RCON save-all/save-off fuer Backups ausfuehren"),
+        'security_enabled': checkbox_input(options, "security_enabled", "Security Center aktivieren"),
+        'anti_xray_enabled': checkbox_input(options, "anti_xray_enabled", "Paper Anti-Xray verwalten"),
+        'anti_xray_engine_mode': select_input(options, "anti_xray_engine_mode", "Anti-Xray Engine-Modus", ["1", "2", "3"]),
+        'anti_xray_manage_defaults': checkbox_input(options, "anti_xray_manage_defaults", "Default/Overworld verwalten"),
+        'anti_xray_manage_nether': checkbox_input(options, "anti_xray_manage_nether", "Nether verwalten"),
+        'anti_xray_manage_end': checkbox_input(options, "anti_xray_manage_end", "End verwalten"),
+        'grim_enabled': checkbox_input(options, "grim_enabled", "Grim AntiCheat aktivieren"),
+        'grim_auto_update': checkbox_input(options, "grim_auto_update", "Grim automatisch aktualisieren"),
+        'grim_auto_compatible_beta': checkbox_input(options, "grim_auto_compatible_beta", "Kompatible Grim-Vorabversion automatisch verwenden"),
+        'grim_update_channel': select_input(options, "grim_update_channel", "Grim Update-Kanal", ["stable", "beta"]),
+        'grim_punishments_managed': checkbox_input(options, "grim_punishments_managed", "punishments.yml im Ingress verwalten"),
+        'grim_public_alerts': checkbox_input(options, "grim_public_alerts", "Oeffentliche Cheatverdacht-Meldungen im Preset verwenden"),
+        'grim_public_alert_threshold': text_input(options, "grim_public_alert_threshold", "Oeffentliche Meldung ab VL", "number"),
+        'grim_public_alert_interval': text_input(options, "grim_public_alert_interval", "Meldungsintervall", "number"),
+        'grim_kick_enabled': checkbox_input(options, "grim_kick_enabled", "Automatischen Kick im Preset verwenden"),
+        'grim_kick_threshold': text_input(options, "grim_kick_threshold", "Kick ab VL", "number"),
+        'grim_event_log_enabled': checkbox_input(options, "grim_event_log_enabled", "Security-Ereignisse speichern"),
+        'grim_event_log_max_entries': text_input(options, "grim_event_log_max_entries", "Eventlog Eintraege", "number"),
+        'xray_suspicion_enabled': checkbox_input(options, "xray_suspicion_enabled", "Xray-Verdachtsscore aktivieren"),
+        'xray_suspicion_alert_threshold': text_input(options, "xray_suspicion_alert_threshold", "Xray-Verdachtsschwelle", "number"),
+        'xray_suspicion_window_minutes': text_input(options, "xray_suspicion_window_minutes", "Xray-Zeitfenster Minuten", "number"),
+        'xray_suspicion_rcon_alerts': checkbox_input(options, "xray_suspicion_rcon_alerts", "Xray-Cheatverdacht per RCON melden"),
+        'xray_suspicion_alert_cooldown_seconds': text_input(options, "xray_suspicion_alert_cooldown_seconds", "Xray-Meldungsabstand Sekunden", "number"),
+        'xray_suspicion_rcon_save_before_scan': checkbox_input(options, "xray_suspicion_rcon_save_before_scan", "Vor Xray-Stats-Scan per RCON speichern"),
+        'rcon_alert_target': select_input(options, "rcon_alert_target", "Security RCON Ziel", ["off", "all", "ops", "named_players"]),
+        'rcon_alert_players': text_input(options, "rcon_alert_players", "Security RCON Spieler"),
+        'rcon_alert_min_severity': select_input(options, "rcon_alert_min_severity", "Security RCON ab Severity", ["low", "medium", "high"]),
+        'rcon_alert_cooldown_seconds': text_input(options, "rcon_alert_cooldown_seconds", "Security RCON Cooldown Sekunden", "number"),
+        'enable_auto_backup': checkbox_input(options, "enable_auto_backup", "Auto-Backup aktivieren"),
+        'backup_on_start': checkbox_input(options, "backup_on_start", "Backup beim Server-Start"),
+        'backup_on_shutdown': checkbox_input(options, "backup_on_shutdown", "Backup beim Server-Stop"),
+        'backup_on_world_switch': checkbox_input(options, "backup_on_world_switch", "Backup beim Weltwechsel"),
+        'backup_interval_hours': text_input(options, "backup_interval_hours", "Auto-Backup Intervall Stunden", "number"),
+        'backup_min_interval_minutes': text_input(options, "backup_min_interval_minutes", "Backup Mindestabstand Minuten", "number"),
+        'backup_retention_days': text_input(options, "backup_retention_days", "Backups nach Tagen loeschen", "number"),
+        'backup_keep_last': text_input(options, "backup_keep_last", "Normale Backups behalten", "number"),
+        'ingress_admin_password': password_input("ingress_admin_password", "Neues Admin-Passwort", "Leer lassen = unveraendert"),
+        'ingress_admin_users': text_input(options, "ingress_admin_users", "Admin-User ohne Passwort"),
+        'plugins_enabled': checkbox_input(options, "plugins_enabled", "Plugin-Download/Preset beim Start verarbeiten"),
+        'plugin_browser_enabled': checkbox_input(options, "plugin_browser_enabled", "Ingress Adminpanel aktivieren"),
+    }
+    hints = {
+        "software": "Wirkt erst nach Neustart: Server-Neustart nötig bei Typ, Version, Speicher.",
+        "anti-xray": "Security Center aktivieren gilt auch für Grim und X-Ray-Verdacht.",
+        "bedrock": "Der UDP-Port ist in der Add-on-Definition statisch freigegeben. Der Schalter steuert Geyser und Floodgate.",
+        "grim": "Grim nutzt standardmäßig stabile Releases. Auto-Beta verwendet bei Bedarf eine kompatible Vorabversion. Bedrock-Spieler über Geyser werden von Grim nicht geprüft.",
+        "backup-aufbewahrung": "Persistent markierte Backups sind von Tages- und Anzahl-Rotation ausgenommen.",
+        "admin-zugang": "Admin-Nutzer kommagetrennt: Home-Assistant-Username, User-ID oder E-Mail aus den Ingress-Headern. Leere Passwortfelder bleiben unverändert.",
+    }
+    field_hints = {
+        "server_type": "PAPER, PURPUR oder VANILLA",
+        "minecraft_version": "LATEST = jeweils neueste",
+        "memory_initial": "z. B. 1G",
+    }
+    for key, hint in field_hints.items():
+        fields[key] = fields[key].replace("</span>", f'<small class="admin-note">{hint}</small></span>', 1)
+    selectors, navigation, panels, rules = [], [], [], []
+    previous_section = None
+    for section, group_id, title, keys in ADMIN_CONFIG_GROUPS:
+        checked = " checked" if group_id == "software" else ""
+        selectors.append(
+            f'<input class="admin-selector" type="radio" name="admin_group" id="admin-{group_id}" '
+            f'value="{group_id}" aria-label="{html.escape(title)}" aria-controls="group-{group_id}"{checked}>'
+        )
+        if section != previous_section:
+            navigation.append(f'<div class="admin-section">{section}</div>')
+            previous_section = section
+        subtitle = {"grunddaten": "Name, Owner, MOTD", "spiel": "Modus, Schwierigkeit, Spieler"}.get(group_id, "")
+        navigation.append(
+            f'<label class="admin-nav-item" for="admin-{group_id}">{html.escape(title)}'
+            f'<span class="admin-marker" data-marker="{group_id}"></span>'
+            f'<small>{subtitle}</small></label>'
+        )
+        rows = "".join(f'<div class="admin-row">{fields[key]}</div>' for key in keys)
+        hint = f'<p class="admin-note">{html.escape(hints[group_id])}</p>' if group_id in hints else ""
+        gate = admin_gate if group_id == "admin-zugang" else ""
+        panels.append(
+            f'<section class="admin-panel" id="group-{group_id}" data-group="{group_id}" '
+            f'aria-labelledby="heading-{group_id}"><h2 id="heading-{group_id}">{html.escape(title)}</h2>'
+            f'{rows}{hint}{gate}</section>'
+        )
+        rules.append(f'#admin-{group_id}:checked ~ .admin-layout #group-{group_id} {{ display: block; }}')
+        rules.append(f'#admin-{group_id}:checked ~ .admin-layout label[for="admin-{group_id}"] {{ border-color: var(--admin-accent); color: var(--admin-accent); background: var(--admin-surface); }}')
+        rules.append(f'#admin-{group_id}:focus-visible ~ .admin-layout label[for="admin-{group_id}"] {{ outline: 2px solid var(--admin-accent); }}')
+    # The gate's logout form stays outside the shared configuration form.
+    logout = '<form id="admin-logout" method="post" action="./admin_logout"></form>'
+    return f"""
+    <style>
+      .admin-config {{ --admin-bg:#18181f; --admin-surface:#23232d; --admin-fg:#f2f2f5; --admin-muted:#a3a5b5; --admin-border:#3a3b4a; --admin-accent:#4c6ef5; --admin-warn:#ffd43b;
+        display:block; position:relative; font:12px/1.45 system-ui,sans-serif; color:var(--admin-fg); background:var(--admin-bg); padding:12px; }}
+      .admin-selector {{ position:absolute; width:1px; height:1px; opacity:0; padding:0; }}
+      .admin-layout {{ display:flex; gap:14px; align-items:stretch; }}
+      .admin-nav {{ width:210px; flex:none; }}
+      .admin-section {{ color:var(--admin-muted); font-size:10px; text-transform:uppercase; margin:12px 0 4px; }}
+      .admin-nav-item {{ display:block; padding:6px 10px; border:1px solid transparent; border-radius:4px; color:inherit; font-size:12px; font-weight:400; cursor:pointer; }}
+      .admin-nav-item small {{ color:var(--admin-muted); font-size:11px; margin-left:4px; }}
+      .admin-marker {{ float:right; color:var(--admin-warn); }}
+      .admin-panels {{ display:flex; flex:1; min-width:0; }}
+      .admin-panel {{ display:none; flex:1; min-width:0; background:var(--admin-surface); border:1px solid var(--admin-border); border-radius:6px; padding:12px 14px; }}
+      .admin-panel h2 {{ font-size:13px; margin:0 0 8px; }}
+      .admin-row {{ padding:7px 0; border-top:1px solid var(--admin-border); }}
+      .admin-row:first-of-type {{ border-top:0; }}
+      .admin-row label {{ display:flex; flex-direction:row; justify-content:space-between; align-items:center; gap:12px; color:inherit; font-size:12px; font-weight:400; }}
+      .admin-row label.check input {{ order:1; }}
+      .admin-row label small {{ display:block; }}
+      .admin-row input:not([type=checkbox]), .admin-row select {{ box-sizing:border-box; width:180px; max-width:50%; margin:0; min-width:0; background:var(--admin-bg); color:inherit; border:1px solid var(--admin-border); border-radius:4px; padding:3px 8px; }}
+      .admin-row [data-dirty="true"] {{ outline:2px dashed var(--admin-accent); outline-offset:2px; }}
+      .admin-note {{ color:var(--admin-muted); font-size:11px; }}
+      .admin-savebar {{ position:sticky; bottom:8px; margin-top:12px; padding:8px 12px; border:1px solid var(--admin-border); border-radius:6px; background:var(--admin-surface); display:flex; gap:12px; justify-content:space-between; align-items:center; }}
+      .admin-savebar button {{ background:var(--admin-bg); color:inherit; border:1px solid var(--admin-border); border-radius:4px; padding:4px 10px; margin:0; font-size:11px; }}
+      .admin-savebar button[type=submit] {{ background:var(--admin-accent); color:#fff; }}
+      .admin-changes {{ padding:12px; overflow-wrap:anywhere; }}
+      .admin-changes[hidden] {{ display:none; }}
+      @media (prefers-color-scheme:light) {{ .admin-config {{ --admin-bg:#f6f7f9; --admin-surface:#fff; --admin-fg:#1c1e24; --admin-muted:#5b6070; --admin-border:#d5d8df; --admin-accent:#3b5bdb; --admin-warn:#b36b00; }} }}
+      @media (max-width:600px) {{ .admin-layout {{ gap:8px; }} .admin-nav {{ width:140px; }} .admin-nav-item {{ padding:6px 4px; }} .admin-row label {{ flex-wrap:wrap; }} .admin-row input:not([type=checkbox]), .admin-row select {{ width:100%; max-width:100%; }} .admin-savebar {{ flex-wrap:wrap; }} }}
+      {''.join(rules)}
+    </style>
+    {logout}
+    <form method="post" action="./save_config" class="admin-config" id="admin-config">
+      <input type="hidden" name="return_tab" value="admin">
+      <input type="hidden" name="config_keys" value="{','.join(CONFIG_FORM_FIELDS)}">
+      {''.join(selectors)}
+      <div class="admin-layout">
+        <nav class="admin-nav" aria-label="Admin-Bereiche">{''.join(navigation)}</nav>
+        <div class="admin-panels">{''.join(panels)}</div>
       </div>
-      <div class="checks">
-        {checkbox_input(options, "bedrock_enabled", "Bedrock-Unterstuetzung mit Geyser und Floodgate aktivieren")}
+      <div class="admin-savebar">
+        <span class="admin-note" id="admin-summary" role="status">Keine ungespeicherten Änderungen.</span>
+        <span><button type="reset">Verwerfen</button> <button type="button" id="admin-show-changes" aria-expanded="false" aria-controls="admin-changes">Änderungen anzeigen</button> <button type="submit">Speichern</button></span>
       </div>
-      <p class="hint">Der UDP-Port ist in der Add-on-Definition statisch freigegeben. Der Schalter steuert, ob Geyser-Spigot und Floodgate aktiv im Pluginordner liegen.</p>
-      <p class="hint">Xbox, PlayStation und Nintendo Switch erlauben keine direkte Eingabe eigener Bedrock-Server. Ein lokaler DNS-Server kann eine offizielle Serverdomain wie <code>mco.cubecraft.net</code> auf die lokale Minecraft-IP umleiten. Die passende Domain sollte ueber das DNS-Query-Log ermittelt werden.</p>
-    </div>
-    <div class="panel">
-      <h2>Security Center</h2>
-      <div class="form-grid">
-        {select_input(options, "anti_xray_engine_mode", "Anti-Xray Engine-Modus", ["1", "2", "3"])}
-        {text_input(options, "grim_public_alert_threshold", "Oeffentliche Meldung ab VL", "number")}
-        {text_input(options, "grim_public_alert_interval", "Meldungsintervall", "number")}
-        {text_input(options, "grim_kick_threshold", "Kick ab VL", "number")}
-        {text_input(options, "grim_event_log_max_entries", "Eventlog Eintraege", "number")}
-        {select_input(options, "grim_update_channel", "Grim Update-Kanal", ["stable", "beta"])}
-        {text_input(options, "xray_suspicion_alert_threshold", "Xray-Verdachtsschwelle", "number")}
-        {text_input(options, "xray_suspicion_window_minutes", "Xray-Zeitfenster Minuten", "number")}
-        {text_input(options, "xray_suspicion_alert_cooldown_seconds", "Xray-Meldungsabstand Sekunden", "number")}
-      </div>
-      <div class="checks">
-        {checkbox_input(options, "security_enabled", "Security Center aktivieren")}
-        {checkbox_input(options, "anti_xray_enabled", "Paper Anti-Xray verwalten")}
-        {checkbox_input(options, "anti_xray_manage_defaults", "Default/Overworld verwalten")}
-        {checkbox_input(options, "anti_xray_manage_nether", "Nether verwalten")}
-        {checkbox_input(options, "anti_xray_manage_end", "End verwalten")}
-        {checkbox_input(options, "grim_enabled", "Grim AntiCheat aktivieren")}
-        {checkbox_input(options, "grim_auto_update", "Grim automatisch aktualisieren")}
-        {checkbox_input(options, "grim_auto_compatible_beta", "Kompatible Grim-Vorabversion automatisch verwenden")}
-        {checkbox_input(options, "grim_punishments_managed", "punishments.yml im Ingress verwalten")}
-        {checkbox_input(options, "grim_public_alerts", "Oeffentliche Cheatverdacht-Meldungen im Preset verwenden")}
-        {checkbox_input(options, "grim_kick_enabled", "Automatischen Kick im Preset verwenden")}
-        {checkbox_input(options, "grim_event_log_enabled", "Security-Ereignisse speichern")}
-        {checkbox_input(options, "xray_suspicion_enabled", "Xray-Verdachtsscore aktivieren")}
-        {checkbox_input(options, "xray_suspicion_rcon_alerts", "Xray-Cheatverdacht per RCON melden")}
-        {checkbox_input(options, "xray_suspicion_rcon_save_before_scan", "Vor Xray-Stats-Scan per RCON speichern")}
-      </div>
-      <p class="hint">Grim nutzt standardmaessig stabile Releases. Wenn der Auto-Beta-Schalter aktiv ist und nur eine kompatible Vorabversion zur aktuellen Minecraft-Version passt, wird diese automatisch verwendet. Bedrock-Spieler ueber Geyser werden von Grim nicht geprueft; Paper Anti-Xray bleibt fuer Weltdaten aktiv.</p>
-    </div>
-    <div class="panel">
-      <h2>Welten</h2>
-      <div class="world-grid">
-        {world_config_card(options, 1)}
-        {world_config_card(options, 2)}
-        {world_config_card(options, 3)}
-      </div>
-      <p class="hint">Der aktive Slot wird oben ueber "Welt wechseln" gesetzt. Diese Felder benennen nur die Slots.</p>
-    </div>
-    <div class="panel">
-      <h2>Plugins, MQTT und playit.gg</h2>
-      <div class="form-grid">
-        {text_input(options, "mqtt_status_interval", "MQTT Statusintervall", "number")}
-        {text_input(options, "playit_public_address", "playit.gg Adresse fuer User")}
-        {password_input("playit_secret", "playit.gg Secret Key", "Leer lassen = unveraendert")}
-        {password_input("rcon_password", "RCON Passwort", "Leer lassen = unveraendert")}
-      </div>
-      <div class="checks">
-        {checkbox_input(options, "plugins_enabled", "Plugin-Download/Preset beim Start verarbeiten")}
-        {checkbox_input(options, "plugin_browser_enabled", "Ingress Adminpanel aktivieren")}
-        {checkbox_input(options, "mqtt_enabled", "MQTT Discovery und Befehle aktivieren")}
-        {checkbox_input(options, "playit_enabled", "playit.gg Steuerung im Ingress aktivieren")}
-        {checkbox_input(options, "enable_rcon", "RCON fuer Kick/Ban/Backups aktivieren")}
-        {checkbox_input(options, "rcon_message_stop_announcement", "RCON Stop-Ansage senden")}
-        {checkbox_input(options, "rcon_message_stop_save", "RCON save-all beim Stop ausfuehren")}
-        {checkbox_input(options, "rcon_message_backup_save", "RCON save-all/save-off fuer Backups ausfuehren")}
-      </div>
-    </div>
-    <div class="panel">
-      <h2>Adminmodus</h2>
-      <div class="form-grid">
-        {password_input("ingress_admin_password", "Neues Admin-Passwort", "Leer lassen = unveraendert")}
-        {text_input(options, "ingress_admin_users", "Admin-User ohne Passwort")}
-      </div>
-      <p class="hint">Kommagetrennt: Home-Assistant-Username, User-ID oder E-Mail, falls HA sie als Ingress-Header liefert. Start, Stop, Weltwechsel und JAR-Explorer bleiben im User-Modus.</p>
-    </div>
-    <button type="submit">Konfiguration speichern</button>
-  </form>"""
+      <div id="admin-changes" class="admin-changes" hidden></div>
+      <noscript><p class="admin-note">Änderungsmarker und Änderungsübersicht benötigen JavaScript. Gruppenwahl, Verwerfen und Speichern funktionieren auch ohne JavaScript.</p></noscript>
+    </form>
+    """ + ADMIN_CONFIG_SCRIPT
+
+
+ADMIN_CONFIG_SCRIPT = """
+<script>
+(() => {
+  const form = document.getElementById('admin-config');
+  const fields = [...form.querySelectorAll('.admin-row input, .admin-row select')];
+  const value = field => field.type === 'checkbox' ? field.checked : field.value;
+  const initial = new Map(fields.map(field => [field, value(field)]));
+  const summary = document.getElementById('admin-summary');
+  const changes = document.getElementById('admin-changes');
+  const showChanges = document.getElementById('admin-show-changes');
+  const changedFields = () => fields.filter(field => value(field) !== initial.get(field));
+  function refresh() {
+    const changed = changedFields();
+    const groups = new Map();
+    fields.forEach(field => field.dataset.dirty = String(changed.includes(field)));
+    changed.forEach(field => {
+      const panel = field.closest('[data-group]');
+      groups.set(panel, (groups.get(panel) || 0) + 1);
+    });
+    form.querySelectorAll('[data-marker]').forEach(marker => {
+      const panel = document.getElementById('group-' + marker.dataset.marker);
+      marker.textContent = groups.has(panel) ? '● ' + groups.get(panel) : '';
+    });
+    summary.textContent = changed.length
+      ? changed.length + (changed.length === 1 ? ' ungespeicherte Änderung' : ' ungespeicherte Änderungen') + ' in ' + [...groups.keys()].map(panel => '„' + panel.querySelector('h2').textContent + '“').join(', ') + '. Weitere Gruppen unverändert.'
+      : 'Keine ungespeicherten Änderungen.';
+    changes.replaceChildren();
+    if (!changed.length) changes.textContent = 'Keine ungespeicherten Änderungen.';
+    changed.forEach(field => {
+      const row = document.createElement('p');
+      const title = field.closest('[data-group]').querySelector('h2').textContent;
+      const label = field.closest('label').querySelector('span').firstChild.textContent;
+      const display = val => typeof val === 'boolean' ? (val ? 'An' : 'Aus') : val;
+      row.textContent = title + ' – ' + label + ': ' + (field.type === 'password'
+        ? 'Passwort geändert' : display(initial.get(field)) + ' → ' + display(value(field)));
+      changes.append(row);
+    });
+  }
+  form.addEventListener('input', refresh);
+  form.addEventListener('change', refresh);
+  form.addEventListener('reset', () => {
+    setTimeout(() => { changes.hidden = true; showChanges.setAttribute('aria-expanded', 'false'); refresh(); }, 0);
+  });
+  showChanges.addEventListener('click', () => {
+    refresh();
+    changes.hidden = !changes.hidden;
+    showChanges.setAttribute('aria-expanded', String(!changes.hidden));
+  });
+  form.addEventListener('submit', () => {
+    // Send only changed keys; absent checkboxes among these explicitly mean false.
+    form.elements.config_keys.value = changedFields().map(field => field.name).join(',');
+  });
+  refresh();
+})();
+</script>
+"""
 
 
 def render_backup_panel(options, status, is_admin):
-    active_world = str(status.get("active_world") or options.get("level_name") or "world")
+    active_world = str(status.get("active_world") or status.get("active_world_id") or options.get("active_world") or "world")
     world_choices = []
     seen = set()
-    for value in (
-        active_world,
-        str(options.get("level_name") or ""),
-        str(options.get("world_1_name") or ""),
-        str(options.get("world_2_name") or ""),
-        str(options.get("world_3_name") or ""),
-    ):
+    dynamic_values = [
+        str(item.get("folder") or "")
+        for item in (status.get("worlds_dynamic") or [])
+        if not item.get("archived") and str(item.get("status") or "") not in {"Missing", "Fehlerhaft"}
+    ]
+    for value in [active_world, *dynamic_values]:
         value = value.strip()
         if not value or value.lower() in seen:
             continue
@@ -1499,7 +2025,7 @@ def render_autorefresh_panel(disabled_until=0):
   </div>"""
 
 
-def render_admin_gate(options, is_admin, is_ha_admin, admin_user="", detected_users="keiner"):
+def render_admin_gate(options, is_admin, is_ha_admin, admin_user="", detected_users="keiner", logout_form=""):
     password = admin_password(options)
     allowlist = admin_user_allowlist(options)
     detected_user_hint = (
@@ -1543,11 +2069,16 @@ def render_admin_gate(options, is_admin, is_ha_admin, admin_user="", detected_us
     <p class="hint">Adminmodus ist nur fuer Home-Assistant-Admins aktiv. Ein Admin kann optional ein Passwort fuer normale User setzen.</p>
   </div>"""
     if is_admin:
-        return """
+        logout_button = '<button type="submit">Adminmodus verlassen</button>'
+        if logout_form:
+            logout_control = f'<button type="submit" form="{html.escape(logout_form)}">Adminmodus verlassen</button>'
+        else:
+            logout_control = f'<form method="post" action="./admin_logout">{logout_button}</form>'
+        return f"""
   <div class="panel mode-panel">
     <h2>Adminmodus</h2>
     <p class="good">Aktiv. Konfiguration ist freigeschaltet.</p>
-    <form method="post" action="./admin_logout"><button type="submit">Adminmodus verlassen</button></form>
+    {logout_control}
   </div>"""
     return f"""
   <div class="panel mode-panel">
@@ -1921,6 +2452,144 @@ def render_security_events_page():
 </body></html>"""
 
 
+def render_security_alerts_panel(status, options, is_admin=False):
+    security = load_security_module()
+    overview = security.security_overview_status(options, security.data_paths(DATA_DIR))
+    rows = []
+    for event in overview.get("alerts") or []:
+        source = event.get("source_type") or ("xray" if event.get("check") == "XraySuspicion" else event.get("source") or "")
+        player = str(event.get("player") or "")
+        details = event.get("details") if isinstance(event.get("details"), dict) else {}
+        detail_text = ", ".join(f"{key}={value}" for key, value in details.items()) or str(event.get("verbose") or event.get("raw") or "")
+        rows.append(
+            "<tr>"
+            f"<td>{html.escape(str(event.get('timestamp') or ''))}</td>"
+            f"<td>{html.escape(player)}</td>"
+            f"<td>{html.escape(str(source))}</td>"
+            f"<td>{html.escape(str(event.get('check') or event.get('category') or ''))}</td>"
+            f"<td>{html.escape(str(event.get('score_delta') if event.get('score_delta') is not None else event.get('violation_level') or 0))}</td>"
+            f"<td>{html.escape(str(event.get('security_score_current') or ''))}</td>"
+            f"<td>{html.escape(str(event.get('severity') or '-'))}</td>"
+            f"<td>{html.escape(str(event.get('confidence') or '-'))}</td>"
+            f"<td>{html.escape(str(event.get('status') or 'open'))}</td>"
+            f"<td>{html.escape(detail_text[:240])}</td>"
+            f"<td><a class='button' href='./?tab=players&player={quote(player)}'>Spieler</a></td>"
+            "</tr>"
+        )
+    table = "\n".join(rows) or "<tr><td colspan='11' class='empty'>Noch keine Security-Alerts.</td></tr>"
+    return f"""
+  <h1>Alerts</h1>
+  <div class="panel">
+    <table>
+      <thead><tr><th>Zeit</th><th>Spieler</th><th>Quelle</th><th>Check</th><th>Delta/VL</th><th>Security</th><th>Severity</th><th>Confidence</th><th>Status</th><th>Details</th><th>Aktion</th></tr></thead>
+      <tbody>{table}</tbody>
+    </table>
+  </div>"""
+
+
+def render_kickconfig_panel(status, options, is_admin=False, selected_combination=""):
+    security = load_security_module()
+    payload = security.autokick_status(options, security.data_paths(DATA_DIR))
+    config = payload.get("config") or {}
+    combinations = payload.get("combinations") or []
+    disabled = "" if is_admin else " disabled"
+    global_form = f"""
+  <div class="panel">
+    <h1>Kickconfig</h1>
+    <form method="post" action="./?security_action=autokick_global" class="config-form">
+      <div class="form-grid">
+        <label><span>Automatische Kicks</span><select name="enabled"{disabled}>
+          <option value="false"{' selected' if not config.get('enabled') else ''}>Aus</option>
+          <option value="true"{' selected' if config.get('enabled') else ''}>Ein</option>
+        </select></label>
+        <label><span>Kombinationsfenster Sekunden</span><input type="number" min="5" max="300" name="combination_window_seconds" value="{html.escape(str(config.get('combination_window_seconds') or 30))}"{disabled}></label>
+        <label><span>Finalisierung nach Ruhezeit</span><input type="number" min="1" max="60" name="combination_settle_seconds" value="{html.escape(str(config.get('combination_settle_seconds') or 5))}"{disabled}></label>
+        <label><span>Standard-Cooldown Sekunden</span><input type="number" min="0" max="86400" name="default_cooldown_seconds" value="{html.escape(str(config.get('default_cooldown_seconds') or 300))}"{disabled}></label>
+      </div>
+      <button type="submit"{disabled}>Globale Kickconfig speichern</button>
+    </form>
+    <p class="hint">Deny by default: Hohe Grim-, Xray- oder Security-Scores loesen niemals allein einen Kick aus. Kicks brauchen den globalen Schalter und eine explizit aktivierte Kombinationsregel.</p>
+  </div>"""
+    rows = []
+    detail = ""
+    for item in combinations:
+        key = str(item.get("key") or "")
+        rule = item.get("rule") if isinstance(item.get("rule"), dict) else {}
+        if selected_combination and selected_combination == key:
+            detail = render_kickconfig_detail(item, is_admin)
+        rows.append(
+            f"<tr><td><a class='button' href='./?tab=kickconfig&combo={quote(key)}'>{html.escape(str(item.get('label') or key))}</a></td>"
+            f"<td>{html.escape(str(item.get('occurrence_count') or 0))}</td>"
+            f"<td>{html.escape(str(item.get('affected_players') or 0))}</td>"
+            f"<td>{html.escape(str(item.get('last_confidence') or '-'))}</td>"
+            f"<td>{'Ein' if rule.get('autokick') else 'Aus'}</td>"
+            f"<td>{'Ein' if rule.get('enabled', True) else 'Aus'}</td>"
+            f"<td>{html.escape(str(rule.get('match_mode') or 'exact'))}</td>"
+            f"<td>{html.escape(str(rule.get('rcon_alert_target') or 'off'))}</td>"
+            f"<td>{html.escape(str(rule.get('cooldown_seconds') or 0))}</td>"
+            f"<td>{html.escape(str(item.get('last_kick') or '-'))}</td></tr>"
+        )
+    actions = (
+        """
+  <div class="panel">
+    <form method="post" action="./?security_action=autokick_disable_all" onsubmit="return confirm('Alle Autokick-Regeln deaktivieren?')"><button class="danger" type="submit">Alle Autokick-Regeln deaktivieren</button></form>
+    <form method="post" action="./?security_action=autokick_reset_all_stats" onsubmit="return confirm('Alle Kombinationsstatistiken zuruecksetzen? Regeln bleiben erhalten.')"><button class="warning" type="submit">Alle Statistiken zuruecksetzen</button></form>
+  </div>"""
+        if is_admin
+        else ""
+    )
+    table = "\n".join(rows) or "<tr><td colspan='10' class='empty'>Noch keine Grim-Kombinationen gelernt.</td></tr>"
+    return f"""
+  {global_form}
+  {actions}
+  <div class="panel">
+    <h2>Grim-Kombinationen</h2>
+    <table><thead><tr><th>Kombination</th><th>Auftreten</th><th>Spieler</th><th>Confidence</th><th>Autokick</th><th>Regel</th><th>Match</th><th>RCON</th><th>Cooldown</th><th>Letzter Kick</th></tr></thead><tbody>{table}</tbody></table>
+  </div>
+  {detail}"""
+
+
+def render_kickconfig_detail(item, is_admin=False):
+    key = str(item.get("key") or "")
+    rule = item.get("rule") if isinstance(item.get("rule"), dict) else {}
+    counts = item.get("confidence_counts") if isinstance(item.get("confidence_counts"), dict) else {}
+    disabled = "" if is_admin else " disabled"
+    player_text = ",".join(rule.get("rcon_alert_players") or [])
+    weak_checks = all((part in {"GroundSpoof", "Simulation", "TickTimer", "Timer", "BadPackets"} for part in key.split("|") if part))
+    warning = "<p class='hint warning'>Diese Kombination enthaelt nur niedrige oder mittlere Movement-Checks. Automatischer Kick ist nicht empfohlen.</p>" if weak_checks else ""
+    return f"""
+  <div class="panel">
+    <h2>Kombination: {html.escape(str(item.get('label') or key))}</h2>
+    <div class="grid">
+      <div class="metric"><div class="label">Zuerst erkannt</div><div class="value">{html.escape(str(item.get('first_seen') or '-'))}</div></div>
+      <div class="metric"><div class="label">Zuletzt erkannt</div><div class="value">{html.escape(str(item.get('last_seen') or '-'))}</div></div>
+      <div class="metric"><div class="label">Beobachtungen</div><div class="value">{html.escape(str(item.get('occurrence_count') or 0))}</div></div>
+      <div class="metric"><div class="label">Betroffene Spieler</div><div class="value">{html.escape(str(item.get('affected_players') or 0))}</div></div>
+      <div class="metric"><div class="label">Confidence low/medium/high</div><div class="value">{html.escape(str(counts.get('low', 0)))} / {html.escape(str(counts.get('medium', 0)))} / {html.escape(str(counts.get('high', 0)))}</div></div>
+    </div>
+    {warning}
+    <form method="post" action="./?security_action=autokick_rule">
+      <input type="hidden" name="key" value="{html.escape(key)}">
+      <div class="form-grid">
+        <label><span>Regel aktiviert</span><select name="enabled"{disabled}><option value="true"{' selected' if rule.get('enabled', True) else ''}>Ein</option><option value="false"{' selected' if not rule.get('enabled', True) else ''}>Aus</option></select></label>
+        <label><span>Automatischer Kick</span><select name="autokick"{disabled}><option value="false"{' selected' if not rule.get('autokick') else ''}>Aus</option><option value="true"{' selected' if rule.get('autokick') else ''}>Ein</option></select></label>
+        <label><span>Uebereinstimmung</span><select name="match_mode"{disabled}><option value="exact"{' selected' if rule.get('match_mode') == 'exact' else ''}>exact</option><option value="contains"{' selected' if rule.get('match_mode') == 'contains' else ''}>contains</option></select></label>
+        <label><span>Minimale Confidence</span><select name="minimum_confidence"{disabled}><option value="low"{' selected' if rule.get('minimum_confidence') == 'low' else ''}>low</option><option value="medium"{' selected' if rule.get('minimum_confidence') == 'medium' else ''}>medium</option><option value="high"{' selected' if rule.get('minimum_confidence') == 'high' else ''}>high</option></select></label>
+        <label><span>False-Positive-Kontext blockiert</span><select name="block_on_false_positive_context"{disabled}><option value="true"{' selected' if rule.get('block_on_false_positive_context', True) else ''}>Ein</option><option value="false"{' selected' if not rule.get('block_on_false_positive_context', True) else ''}>Aus</option></select></label>
+        <label><span>RCON-Alert</span><select name="rcon_alert_target"{disabled}><option value="off"{' selected' if rule.get('rcon_alert_target') == 'off' else ''}>off</option><option value="all"{' selected' if rule.get('rcon_alert_target') == 'all' else ''}>all</option><option value="ops"{' selected' if rule.get('rcon_alert_target') == 'ops' else ''}>ops</option><option value="named_players"{' selected' if rule.get('rcon_alert_target') == 'named_players' else ''}>named_players</option></select></label>
+        <label><span>RCON-Spieler</span><input name="rcon_alert_players" value="{html.escape(player_text)}"{disabled}></label>
+        <label><span>Cooldown Sekunden</span><input type="number" min="0" max="86400" name="cooldown_seconds" value="{html.escape(str(rule.get('cooldown_seconds') or 300))}"{disabled}></label>
+      </div>
+      <button type="submit"{disabled} onclick="if (this.form.autokick.value === 'true') return confirm('Automatischen Kick fuer diese Kombination aktivieren? Globaler Autokick muss zusaetzlich eingeschaltet sein.');">Regel speichern</button>
+    </form>
+    <div style="margin-top:12px">
+      <form method="post" action="./?security_action=autokick_reset_stats"><input type="hidden" name="key" value="{html.escape(key)}"><button class="warning" type="submit"{disabled}>Statistik zuruecksetzen</button></form>
+      <form method="post" action="./?security_action=autokick_reset_rule"><input type="hidden" name="key" value="{html.escape(key)}"><button class="warning" type="submit"{disabled}>Regel zuruecksetzen</button></form>
+      <form method="post" action="./?security_action=autokick_delete"><input type="hidden" name="key" value="{html.escape(key)}"><button class="danger" type="submit"{disabled}>Kombination loeschen</button></form>
+    </div>
+  </div>"""
+
+
 def render_player_intelligence_panel(status, options, selected_player="", is_admin=False, sort_key="name", direction="asc"):
     sort_key = str(sort_key or "name").lower()
     direction = str(direction or "asc").lower()
@@ -1947,10 +2616,12 @@ def render_player_intelligence_panel(status, options, selected_player="", is_adm
             f"<td>{html.escape(str(player.get('play_time') or '0m'))}</td>"
             f"<td>{html.escape(str(player.get('current_security_score') or 0))}</td>"
             f"<td>{html.escape(str(player.get('max_security_score') or 0))}</td>"
+            f"<td>{html.escape(str(player.get('xray_score_current') or 0))} / {html.escape(str(player.get('xray_score_max') or 0))}</td>"
+            f"<td>{html.escape(str(player.get('grim_score_current') or 0))} / {html.escape(str(player.get('grim_score_max') or 0))}</td>"
             f"<td>{html.escape(checks)}</td>"
             f"<td>{html.escape(str(player.get('client') or 'unbekannt'))}</td></tr>"
         )
-    table = "\n".join(rows) or "<tr><td colspan='8' class='empty'>Noch keine Spieler bekannt.</td></tr>"
+    table = "\n".join(rows) or "<tr><td colspan='10' class='empty'>Noch keine Spieler bekannt.</td></tr>"
     detail = ""
     if selected:
         event_rows = []
@@ -1970,8 +2641,24 @@ def render_player_intelligence_panel(status, options, selected_player="", is_adm
         for check, count in selected.get("top_checks", []):
             latest = next((event.get("timestamp") for event in selected.get("events", []) if (event.get("check") or event.get("category")) == check), "")
             cheat_rows.append(f"<tr><td>{html.escape(str(check))}</td><td>{html.escape(str(count))}</td><td>{html.escape(str(latest or '-'))}</td></tr>")
+        def event_summary(event):
+            if not isinstance(event, dict) or not event:
+                return "-"
+            detail = str(event.get("verbose") or event.get("check") or event.get("category") or "")
+            return f"{event.get('timestamp') or ''} {detail}".strip()
+
         reset = (
             f"<form method='post' action='./?security_action=xray_reset_player' onsubmit=\"return confirm('Xray-Score fuer {html.escape(selected['name'])} zuruecksetzen?')\"><input type='hidden' name='player' value='{html.escape(selected['name'])}'><button class='danger' type='submit'>Xray-Score zuruecksetzen</button></form>"
+            if is_admin
+            else ""
+        )
+        grim_reset = (
+            f"<form method='post' action='./?security_action=grim_reset_player' onsubmit=\"return confirm('Grim-Score fuer {html.escape(selected['name'])} zuruecksetzen?')\"><input type='hidden' name='player' value='{html.escape(selected['name'])}'><input type='hidden' name='target' value='both'><button class='danger' type='submit'>Grim-Score zuruecksetzen</button></form>"
+            if is_admin
+            else ""
+        )
+        security_reset = (
+            f"<form method='post' action='./?security_action=security_reset_player' onsubmit=\"return confirm('Alle Security-Scores fuer {html.escape(selected['name'])} zuruecksetzen?')\"><input type='hidden' name='player' value='{html.escape(selected['name'])}'><input type='hidden' name='target' value='both'><button class='danger' type='submit'>Alle Scores zuruecksetzen</button></form>"
             if is_admin
             else ""
         )
@@ -1989,10 +2676,17 @@ def render_player_intelligence_panel(status, options, selected_player="", is_adm
       <div class="metric"><div class="label">Onlinezeit</div><div class="value">{html.escape(str(selected.get('play_time') or '0m'))}</div></div>
       <div class="metric"><div class="label">Aktueller Security Score</div><div class="value">{html.escape(str(selected.get('current_security_score') or 0))}</div></div>
       <div class="metric"><div class="label">Max Security Score</div><div class="value">{html.escape(str(selected.get('max_security_score') or 0))}</div></div>
+      <div class="metric"><div class="label">Xray aktuell / max</div><div class="value">{html.escape(str(selected.get('xray_score_current') or 0))} / {html.escape(str(selected.get('xray_score_max') or 0))}</div></div>
+      <div class="metric"><div class="label">Grim aktuell / max</div><div class="value">{html.escape(str(selected.get('grim_score_current') or 0))} / {html.escape(str(selected.get('grim_score_max') or 0))}</div></div>
       <div class="metric"><div class="label">Client/Version</div><div class="value">{html.escape(str(selected.get('client') or 'unbekannt'))}</div></div>
       <div class="metric"><div class="label">Mined Blocks</div><div class="value">{html.escape(str(selected.get('mined_total') or 0))}</div></div>
+      <div class="metric"><div class="label">Letztes Security Event</div><div class="value">{html.escape(event_summary(selected.get('last_security_event')))}</div></div>
+      <div class="metric"><div class="label">Letztes Grim Event</div><div class="value">{html.escape(event_summary(selected.get('last_grim_event')))}</div></div>
+      <div class="metric"><div class="label">Letztes Xray Event</div><div class="value">{html.escape(event_summary(selected.get('last_xray_event')))}</div></div>
+      <div class="metric"><div class="label">Letzte Kombination</div><div class="value">{html.escape(str((selected.get('last_combination') or {}).get('label') or '-'))}</div></div>
+      <div class="metric"><div class="label">Letzte Kick-Entscheidung</div><div class="value">{html.escape(str(((selected.get('last_combination') or {}).get('decision') or {}).get('reason') or '-'))}</div></div>
     </div>
-    <div style="margin-top:12px">{reset}{reset_max}</div>
+    <div style="margin-top:12px">{reset}{grim_reset}{reset_max}{security_reset}<a class="button" href="./?tab=alerts&player={quote(selected['name'])}">Alle Security-Ereignisse anzeigen</a></div>
     <h3>Erkannte Cheats / Checks</h3>
     <table><thead><tr><th>Check</th><th>Anzahl</th><th>Zuletzt</th></tr></thead><tbody>{''.join(cheat_rows) or "<tr><td colspan='3' class='empty'>Keine Checks gefunden.</td></tr>"}</tbody></table>
     <h3>Mined Materials / Blocks</h3>
@@ -2000,15 +2694,450 @@ def render_player_intelligence_panel(status, options, selected_player="", is_adm
     <h3>Security-Timeline</h3>
     <table><thead><tr><th>Zeit</th><th>Check</th><th>Score/VL</th><th>Aktion</th><th>Details</th></tr></thead><tbody>{''.join(event_rows) or "<tr><td colspan='5' class='empty'>Keine Ereignisse gefunden.</td></tr>"}</tbody></table>
   </div>"""
+    profile_panel = render_challenge_profiles_panel(status, options, is_admin)
     return f"""
   <div class="panel">
     <h2>Spieler</h2>
     <table>
-      <thead><tr><th>{sort_link('name', 'Spieler')}</th><th>{sort_link('status', 'Status')}</th><th>{sort_link('last_logon', 'Last Logon')}</th><th>{sort_link('online_time', 'Onlinezeit')}</th><th>{sort_link('current_score', 'Aktueller Score')}</th><th>{sort_link('max_score', 'Max Score')}</th><th>Regelverstoesse</th><th>Client</th></tr></thead>
+      <thead><tr><th>{sort_link('name', 'Spieler')}</th><th>{sort_link('status', 'Status')}</th><th>{sort_link('last_logon', 'Last Logon')}</th><th>{sort_link('online_time', 'Onlinezeit')}</th><th>{sort_link('current_score', 'Security aktuell')}</th><th>{sort_link('max_score', 'Security max')}</th><th>Xray aktuell/max</th><th>Grim aktuell/max</th><th>Regelverstoesse</th><th>Client</th></tr></thead>
       <tbody>{table}</tbody>
     </table>
   </div>
-  {detail}"""
+  {detail}
+  {profile_panel}"""
+
+
+def render_challenge_profiles_panel(status, options, is_admin=False):
+    challenge = load_challenge_module()
+    overview = challenge_overview(status, options)
+    profiles = overview.get("profiles") or []
+    all_accounts = []
+    for profile in profiles:
+        for account in profile.get("accounts") or []:
+            all_accounts.append((profile, account))
+    account_options = []
+    for profile, account in all_accounts:
+        key = account.get("key") or challenge.account_key(account)
+        label = f"{account.get('platform', 'java')} · {account.get('name') or account.get('server_name')} · {profile.get('display_name')}"
+        account_options.append(
+            f"<label class='check'><input type='checkbox' name='account_{html.escape(key)}' value='{html.escape(key)}'><span>{html.escape(label)}</span></label>"
+        )
+    profile_cards = []
+    for profile in profiles:
+        account_rows = []
+        for account in profile.get("accounts") or []:
+            key = account.get("key") or challenge.account_key(account)
+            platform = "Bedrock" if account.get("platform") == "bedrock" else "Java"
+            unlink = (
+                f"<form method='post' action='./challenge_action?action=unlink_account' onsubmit=\"return confirm('Account wirklich vom Profil trennen?')\">"
+                f"<input type='hidden' name='account_key' value='{html.escape(key)}'><button class='warning' type='submit'>Trennen</button></form>"
+                if is_admin and len(profile.get("accounts") or []) > 1
+                else ""
+            )
+            account_rows.append(
+                f"<tr><td>{html.escape(platform)}</td><td>{html.escape(str(account.get('name') or account.get('server_name') or '-'))}</td>"
+                f"<td><code>{html.escape(str(account.get('uuid') or key))}</code></td><td>{unlink}</td></tr>"
+            )
+        tags = ", ".join(profile.get("tags") or []) or "-"
+        settings = profile.get("challenge_settings") or {}
+        profile_cards.append(
+            f"""
+      <div class="player-card">
+        <div class="player-head">
+          <div><h3>{html.escape(str(profile.get('display_name') or profile.get('profile_id')))}</h3><div><code>{html.escape(str(profile.get('profile_id')))}</code></div></div>
+          <div class="badges"><span class="badge {'good' if settings.get('enabled', True) else 'muted'}">Challenges {'an' if settings.get('enabled', True) else 'aus'}</span></div>
+        </div>
+        <div class="grid">
+          <div class="metric"><div class="label">Accounts</div><div class="value">{len(profile.get('accounts') or [])}</div></div>
+          <div class="metric"><div class="label">Titel</div><div class="value">{html.escape(str(profile.get('current_title') or '-'))}</div></div>
+          <div class="metric"><div class="label">Tags</div><div class="value">{html.escape(tags)}</div></div>
+          <div class="metric"><div class="label">Geburtstag</div><div class="value">{html.escape(str(profile.get('birthday') or '-'))}</div></div>
+        </div>
+        <table><thead><tr><th>Plattform</th><th>Account</th><th>UUID/Key</th><th>Aktion</th></tr></thead><tbody>{''.join(account_rows)}</tbody></table>
+        {render_profile_edit_form(profile) if is_admin else ''}
+      </div>"""
+        )
+    link_form = ""
+    if is_admin:
+        link_form = f"""
+  <div class="panel">
+    <h2>Accounts verbinden</h2>
+    <form method="post" action="./challenge_action?action=link_accounts" class="config-form">
+      <div class="checks">{''.join(account_options) or "<span class='empty'>Noch keine Accounts erkannt.</span>"}</div>
+      <div class="form-grid">
+        <label><span>Profil-Anzeigename optional</span><input name="display_name" placeholder="z.B. Steve123"></label>
+      </div>
+      <button type="submit">Accounts verbinden</button>
+    </form>
+  </div>"""
+    return f"""
+  <div class="panel">
+    <h2>Spielerprofile</h2>
+    <p class="hint">Challenge-Fortschritt gehoert Profilen. Security- und Rohdaten bleiben bei den technischen Accounts.</p>
+  </div>
+  <div class="player-grid">{''.join(profile_cards) or "<div class='empty'>Noch keine Profile erkannt.</div>"}</div>
+  {link_form}"""
+
+
+def render_profile_edit_form(profile):
+    settings = profile.get("challenge_settings") or {}
+    return f"""
+    <form method="post" action="./challenge_action?action=update_profile" class="config-form" style="margin-top:12px">
+      <input type="hidden" name="profile_id" value="{html.escape(str(profile.get('profile_id')))}">
+      <div class="form-grid">
+        <label><span>Anzeigename</span><input name="display_name" value="{html.escape(str(profile.get('display_name') or ''))}"></label>
+        <label><span>Sichtbarer Titel</span><input name="current_title" value="{html.escape(str(profile.get('current_title') or ''))}" placeholder="FoodWalker"></label>
+        <label><span>Tags</span><input name="tags" value="{html.escape(','.join(profile.get('tags') or []))}"></label>
+        <label><span>Geburtstag</span><input name="birthday" value="{html.escape(str(profile.get('birthday') or ''))}" placeholder="YYYY-MM-DD"></label>
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="enabled" value="true"{' checked' if settings.get('enabled', True) else ''}><span>Challenges aktiv</span></label>
+        <label class="check"><input type="checkbox" name="external_progress_enabled" value="true"{' checked' if settings.get('external_progress_enabled') else ''}><span>Externen Fortschritt erlauben</span></label>
+      </div>
+      <button type="submit">Profil speichern</button>
+    </form>"""
+
+
+def render_challenges_panel(status, options, is_admin=False, edit_challenge_id=""):
+    challenge = load_challenge_module()
+    overview = challenge_overview(status, options)
+    profiles = overview.get("profiles") or []
+    progress = overview.get("progress") or {}
+    validations = overview.get("validations") or {}
+    profile_names = {profile.get("profile_id"): profile.get("display_name") for profile in profiles}
+    edit_challenge = challenge.get_challenge(challenge.data_paths(DATA_DIR), edit_challenge_id) if edit_challenge_id else None
+
+    def validation_badge(challenge_id):
+        validation = validations.get(challenge_id) or {}
+        status_text = validation.get("status") or "unknown"
+        cls = "good" if status_text == "valid" else "pending" if status_text == "warning" else "warning"
+        notes = "; ".join((validation.get("errors") or []) + (validation.get("warnings") or []))
+        return f"<span class='{cls}' title='{html.escape(notes)}'>{html.escape(status_text)}</span>"
+
+    def challenge_rows(items, planned=False, active=False, history=False):
+        rows = []
+        seen = set()
+        for item in items:
+            cid = str(item.get("challenge_id") or "")
+            if history and cid in seen:
+                continue
+            seen.add(cid)
+            objectives = ", ".join(f"{obj.get('name') or obj.get('id')} ({obj.get('target')})" for obj in item.get("objectives") or [])
+            winners = ", ".join(profile_names.get(pid, pid) for pid in item.get("winner_profile_ids") or ([item.get("winner_profile_id")] if item.get("winner_profile_id") else [])) or "-"
+            actions = ""
+            if is_admin and planned:
+                actions = (
+                    f"<form method='post' action='./challenge_action?action=start'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button type='submit'>Starten</button></form>"
+                    f"<a class='button' href='./?tab=challenges&edit_challenge={quote(cid)}'>Bearbeiten</a>"
+                    f"<form method='post' action='./challenge_action?action=duplicate'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button type='submit'>Duplizieren</button></form>"
+                    f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Challenge loeschen?')\"><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='danger' type='submit'>Loeschen</button></form>"
+                )
+            elif is_admin and active:
+                actions = (
+                    f"<a class='button' href='./?tab=challenges&edit_challenge={quote(cid)}'>Bearbeiten</a>"
+                    f"<form method='post' action='./challenge_action?action=deactivate'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='warning' type='submit'>Deaktivieren</button></form>"
+                    f"<form method='post' action='./challenge_action?action=complete'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='warning' type='submit'>Abschliessen</button></form>"
+                    f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Aktive Challenge wirklich loeschen? Fortschritt wird entfernt.')\"><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='danger' type='submit'>Loeschen</button></form>"
+                )
+            rows.append(
+                f"<tr><td><code>{html.escape(cid)}</code><div>{html.escape(str(item.get('name') or ''))}</div></td>"
+                f"<td>{html.escape(str(item.get('status') or ''))}</td><td>{validation_badge(cid) if not history else 'archiviert'}</td>"
+                f"<td>{html.escape(str(item.get('start_at') or item.get('started_at') or '-'))}</td><td>{html.escape(str(item.get('end_at') or item.get('completed_at') or '-'))}</td>"
+                f"<td>{html.escape(objectives or '-')}</td><td>{html.escape(winners)}</td><td>{actions}</td></tr>"
+            )
+        return "\n".join(rows) or "<tr><td colspan='8' class='empty'>Keine Eintraege.</td></tr>"
+
+    active_cards = []
+    for item in overview.get("active") or []:
+        cid = item.get("challenge_id")
+        safe_cid = html.escape(str(cid or ""))
+        active_actions = ""
+        if is_admin:
+            active_actions = (
+                f"<div class='button-row'>"
+                f"<a class='button' href='./?tab=challenges&edit_challenge={quote(str(cid or ''))}'>Bearbeiten</a>"
+                f"<form method='post' action='./challenge_action?action=deactivate'><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='warning' type='submit'>Deaktivieren</button></form>"
+                f"<form method='post' action='./challenge_action?action=complete'><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='warning' type='submit'>Abschliessen</button></form>"
+                f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Aktive Challenge wirklich loeschen? Fortschritt wird entfernt.')\"><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='danger' type='submit'>Loeschen</button></form>"
+                f"</div>"
+            )
+        profile_rows = []
+        for profile_id, payload in ((progress.get(cid) or {}).items()):
+            parts = []
+            for objective_id, objective in (payload.get("progress") or {}).items():
+                parts.append(f"{objective_id}: {objective.get('current', 0)} / {objective.get('target', 0)}")
+            profile_rows.append(
+                f"<tr><td>{html.escape(str(profile_names.get(profile_id, profile_id)))}</td><td>{html.escape(str(payload.get('status') or 'active'))}</td><td>{html.escape('; '.join(parts) or '-')}</td></tr>"
+            )
+        active_cards.append(
+            f"""
+  <div class="panel">
+    <h2>Aktiv: {html.escape(str(item.get('name') or cid))}</h2>
+    <div class="grid">
+      <div class="metric"><div class="label">Teilnehmer</div><div class="value">{len(progress.get(cid) or {})}</div></div>
+      <div class="metric"><div class="label">Gewinnerlogik</div><div class="value">{html.escape(str(item.get('winner_mode') or '-'))}</div></div>
+      <div class="metric"><div class="label">Titel</div><div class="value">{html.escape(', '.join(str(r.get('title')) for r in item.get('rewards') or [] if r.get('type') == 'rotating_challenge_title') or '-')}</div></div>
+    </div>
+    {active_actions}
+    <table><thead><tr><th>Profil</th><th>Status</th><th>Fortschritt</th></tr></thead><tbody>{''.join(profile_rows) or "<tr><td colspan='3' class='empty'>Noch kein Fortschritt.</td></tr>"}</tbody></table>
+  </div>"""
+        )
+    builder = render_challenge_builder(profiles, edit_challenge) if is_admin else ""
+    return f"""
+  <h1>Challenges</h1>
+  {''.join(active_cards) or "<div class='panel'><h2>Aktiv</h2><p class='empty'>Keine aktive Challenge.</p></div>"}
+  <div class="panel">
+    <h2>Geplant</h2>
+    <table><thead><tr><th>Challenge</th><th>Status</th><th>Validierung</th><th>Start</th><th>Ende</th><th>Ziele</th><th>Gewinner</th><th>Aktion</th></tr></thead><tbody>{challenge_rows(overview.get('planned') or [], planned=True)}</tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Vergangen</h2>
+    <table><thead><tr><th>Challenge</th><th>Status</th><th>Archiv</th><th>Start</th><th>Ende</th><th>Ziele</th><th>Gewinner</th><th>Aktion</th></tr></thead><tbody>{challenge_rows((overview.get('history') or []) + (overview.get('completed') or []), history=True)}</tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Einstellungen</h2>
+    <div class="grid">
+      <div class="metric"><div class="label">Spielerprofile</div><div class="value">{html.escape(str(overview.get('profile_count') or 0))}</div></div>
+      <div class="metric"><div class="label">Titel</div><div class="value">{html.escape(str(len((overview.get('titles') or {}).get('titles') or {})))}</div></div>
+      <div class="metric"><div class="label">MQTT</div><div class="value muted">optional vorbereitet</div></div>
+    </div>
+    <p class="hint">Im MVP ist eine aktive Challenge gleichzeitig erlaubt. Fortschritt wird profilbezogen gespeichert; Account-Rohdaten bleiben getrennt.</p>
+  </div>
+  {builder}"""
+
+
+def selected_attr(value, current):
+    return " selected" if str(value) == str(current) else ""
+
+
+def checked_attr(value):
+    return " checked" if value else ""
+
+
+def render_challenge_builder(profiles, existing=None):
+    existing = existing or {}
+    selected_profiles = set(existing.get("selected_profiles") or [])
+    profile_options = "".join(
+        f"<option value='{html.escape(str(profile.get('profile_id')))}'{selected_attr(profile.get('profile_id'), profile.get('profile_id') if profile.get('profile_id') in selected_profiles else '')}>{html.escape(str(profile.get('display_name') or profile.get('profile_id')))}</option>"
+        for profile in profiles
+    )
+    objectives = existing.get("objectives") if isinstance(existing.get("objectives"), list) else []
+    if not objectives:
+        objectives = [{}]
+    title = ""
+    for reward in existing.get("rewards") or []:
+        if reward.get("type") == "rotating_challenge_title":
+            title = str(reward.get("title") or "")
+            break
+    heading = "Challenge bearbeiten" if existing.get("challenge_id") else "Challenge Builder"
+    submit_label = "Aenderungen speichern" if existing.get("challenge_id") else "Validieren und planen"
+    return f"""
+  <div class="panel">
+    <h2>{heading}</h2>
+    <form method="post" action="./challenge_action?action=save_challenge" class="config-form">
+      <input type="hidden" name="challenge_id" value="{html.escape(str(existing.get('challenge_id') or ''))}">
+      <input type="hidden" name="status" value="{html.escape(str(existing.get('status') or 'planned'))}">
+      <div class="form-grid">
+        <label><span>Name</span><input name="name" required placeholder="Minenwoche" value="{html.escape(str(existing.get('name') or ''))}"></label>
+        <label><span>Beschreibung</span><input name="description" placeholder="Baue 1000 Stone ab" value="{html.escape(str(existing.get('description') or ''))}"></label>
+        <label><span>Kategorie</span><input name="category" value="{html.escape(str(existing.get('category') or 'mining'))}"></label>
+        <label><span>Icon</span><input name="icon" value="{html.escape(str(existing.get('icon') or 'mdi:trophy'))}"></label>
+        <label><span>Teilnehmer</span><select name="participant_mode"><option value="all_known"{selected_attr('all_known', existing.get('participant_mode') or 'all_known')}>Alle bekannten Profile</option><option value="all_joining"{selected_attr('all_joining', existing.get('participant_mode'))}>Alle Joiner</option><option value="selected"{selected_attr('selected', existing.get('participant_mode'))}>Ausgewaehlte Profile</option><option value="tags"{selected_attr('tags', existing.get('participant_mode'))}>Profile mit Tags</option><option value="opt_in"{selected_attr('opt_in', existing.get('participant_mode'))}>Opt-in</option></select></label>
+        <label><span>Ausgewaehlte Profile</span><select name="selected_profile">{profile_options}</select></label>
+        <label><span>Start</span><select name="start_mode"><option value="manual"{selected_attr('manual', existing.get('start_mode') or 'manual')}>Manuell</option><option value="immediate"{selected_attr('immediate', existing.get('start_mode'))}>Sofort</option><option value="scheduled"{selected_attr('scheduled', existing.get('start_mode'))}>Datum/Uhrzeit</option></select></label>
+        <label><span>Startzeit UTC</span><input name="start_at" placeholder="2026-07-19T18:00:00Z" value="{html.escape(str(existing.get('start_at') or ''))}"></label>
+        <label><span>Ende</span><select name="end_mode"><option value="manual"{selected_attr('manual', existing.get('end_mode') or 'manual')}>Manuell</option><option value="scheduled"{selected_attr('scheduled', existing.get('end_mode'))}>Datum/Uhrzeit</option><option value="duration"{selected_attr('duration', existing.get('end_mode'))}>Nach Dauer</option><option value="first_completion"{selected_attr('first_completion', existing.get('end_mode'))}>Erster Abschluss</option></select></label>
+        <label><span>Endzeit UTC</span><input name="end_at" placeholder="2026-07-26T18:00:00Z" value="{html.escape(str(existing.get('end_at') or ''))}"></label>
+        <label><span>Dauer Sekunden</span><input name="duration_seconds" type="number" min="0" value="{html.escape(str(existing.get('duration_seconds') or 0))}"></label>
+        <label><span>Gewinnerlogik</span><select name="winner_mode"><option value="first_completion"{selected_attr('first_completion', existing.get('winner_mode') or 'first_completion')}>Erster Abschluss</option><option value="highest_value_at_end"{selected_attr('highest_value_at_end', existing.get('winner_mode'))}>Hoechster Wert bei Ablauf</option><option value="individual_completion"{selected_attr('individual_completion', existing.get('winner_mode'))}>Persoenliche Challenge</option></select></label>
+        <label><span>Tie-Break</span><select name="tie_break"><option value="manual_decision"{selected_attr('manual_decision', existing.get('tie_break') or 'manual_decision')}>Manuelle Entscheidung</option><option value="earliest_completion"{selected_attr('earliest_completion', existing.get('tie_break'))}>Fruehester Abschluss</option><option value="multiple_winners"{selected_attr('multiple_winners', existing.get('tie_break'))}>Mehrere Gewinner</option></select></label>
+        <label><span>Rotierender Titel</span><input name="title" placeholder="Minenkoenig" value="{html.escape(title)}"></label>
+      </div>
+      <h3>Ziele</h3>
+      <div id="objective-list">
+        {''.join(render_objective_builder_row(index + 1, objective) for index, objective in enumerate(objectives))}
+      </div>
+      <button type="button" onclick="addObjectiveRow()">Aufgabe hinzufuegen</button>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="allow_late_join" value="true"{checked_attr(existing.get('allow_late_join', True))}><span>Neue Spieler waehrend Laufzeit zulassen</span></label>
+        <label class="check"><input type="checkbox" name="exclude_ops" value="true"{checked_attr(existing.get('exclude_ops'))}><span>OPs ausschliessen</span></label>
+      </div>
+      <button type="submit">{submit_label}</button>
+    </form>
+    <script>
+      let objectiveIndex = 1;
+      function addObjectiveRow() {{
+        objectiveIndex += 1;
+        const html = `{render_objective_builder_row("__INDEX__")}`.replaceAll("__INDEX__", objectiveIndex);
+        const wrapper = document.createElement("div");
+        wrapper.innerHTML = html;
+        document.getElementById("objective-list").appendChild(wrapper.firstElementChild);
+      }}
+    </script>
+  </div>"""
+
+
+def render_objective_builder_row(index, objective=None):
+    objective = objective or {}
+    idx = html.escape(str(index))
+    current_type = str(objective.get("type") or "block_break")
+    objective_id = html.escape(str(objective.get("id") or f"goal_{idx}"))
+    objective_name = html.escape(str(objective.get("name") or f"Aufgabe {idx}"))
+    material = html.escape(str(objective.get("material") or objective.get("stat") or objective.get("mob") or ""))
+    target = html.escape(str(objective.get("target") or 1000))
+    world_scope = html.escape(str(objective.get("world_scope") or "all"))
+    return f"""
+        <div class="subpanel objective-row">
+          <h3>Aufgabe {idx}</h3>
+          <div class="form-grid">
+            <label><span>Zieltyp</span><select name="objective_{idx}_type"><option value="block_break"{selected_attr('block_break', current_type)}>Bloecke abbauen</option><option value="play_time"{selected_attr('play_time', current_type)}>Spielzeit</option><option value="block_place"{selected_attr('block_place', current_type)}>Bloecke platzieren</option><option value="item_craft"{selected_attr('item_craft', current_type)}>Items herstellen</option><option value="item_collect"{selected_attr('item_collect', current_type)}>Items sammeln</option><option value="mob_kill"{selected_attr('mob_kill', current_type)}>Mobs toeten</option><option value="distance_travel"{selected_attr('distance_travel', current_type)}>Distanz</option><option value="experience_gain"{selected_attr('experience_gain', current_type)}>XP</option><option value="minecraft_stat"{selected_attr('minecraft_stat', current_type)}>Minecraft-Statistik</option><option value="external_progress"{selected_attr('external_progress', current_type)}>Externer Fortschritt</option></select></label>
+            <label><span>Ziel-ID</span><input name="objective_{idx}_id" value="{objective_id}"></label>
+            <label><span>Name</span><input name="objective_{idx}_name" value="{objective_name}"></label>
+            <label><span>Material/Stat/Mob</span><input name="objective_{idx}_material" placeholder="minecraft:stone" value="{material}"></label>
+            <label><span>Zielwert</span><input name="objective_{idx}_target" type="number" min="1" value="{target}"></label>
+            <label><span>Welt</span><input name="objective_{idx}_world_scope" value="{world_scope}"></label>
+          </div>
+        </div>"""
+
+
+def render_permissions_panel(status, options, is_admin=False):
+    permissions = load_permissions_module()
+    challenge_data = challenge_overview(status, options)
+    profiles = challenge_data.get("profiles") or []
+    paths = permissions.data_paths(DATA_DIR)
+    overview = permissions.overview(paths, profiles)
+    if not overview.get("available"):
+        return """
+  <h1>Spieler & Rechte</h1>
+  <div class="panel">
+    <h2>LuckPerms nicht verfuegbar</h2>
+    <p class="hint">Gruppen- und Rechteverwaltung bleibt deaktiviert, bis LuckPerms installiert ist. Es werden keine simulierten Gruppen angezeigt.</p>
+  </div>"""
+    storage_hint = "" if overview.get("storage_available") else (
+        "<div class='panel warning'><h2>LuckPerms YAML-Storage fehlt</h2>"
+        "<p>LuckPerms wurde erkannt, aber YAML-Storage ist nicht lesbar. Gruppen koennen ueber RCON verwaltet werden; Detailanzeige und Bearbeitung bleiben eingeschraenkt.</p>"
+        "<form method='post' action='./permissions_action?action=enable_yaml_storage' class='inline-controls'>"
+        "<button type='submit'>YAML-Storage vorbereiten</button>"
+        "</form><p class='hint'>Danach Minecraft neu starten. Bei bestehendem LuckPerms-Datenbestand ggf. vorher in LuckPerms migrieren/exportieren.</p></div>"
+    )
+    group_rows = []
+    for group in overview.get("groups") or []:
+        badges = [group.get("type", "normal")]
+        if group.get("name") in {"challenge_winner", "challenge_fly"}:
+            badges.append("Challenge")
+        badge_html = " ".join(f"<span class='badge muted'>{html.escape(str(badge))}</span>" for badge in badges)
+        group_rows.append(
+            f"<tr><td><code>{html.escape(str(group.get('name')))}</code><div>{badge_html}</div></td>"
+            f"<td>{html.escape(str(group.get('display_name') or group.get('name')))}</td>"
+            f"<td>{html.escape(str(group.get('weight') or 0))}</td>"
+            f"<td>{html.escape(', '.join(group.get('parents') or []) or '-')}</td>"
+            f"<td>{html.escape(str(group.get('member_count') or 0))}</td>"
+            f"<td>{html.escape(str(group.get('temporary_member_count') or 0))}</td>"
+            f"<td>{html.escape(str(group.get('permission_count') or 0))}</td>"
+            f"<td>{html.escape(str(group.get('prefix') or '-'))}</td>"
+            f"<td>{html.escape(str(group.get('suffix') or '-'))}</td></tr>"
+        )
+    profile_rows = []
+    group_options = "".join(f"<option value='{html.escape(str(group.get('name')))}'>{html.escape(str(group.get('name')))}</option>" for group in overview.get("groups") or [])
+    group_datalist = f"<datalist id='group-list'>{group_options}</datalist>"
+    profile_options = "".join(f"<option value='{html.escape(str(profile.get('profile_id')))}'>{html.escape(str(profile.get('display_name') or profile.get('profile_id')))}</option>" for profile in profiles)
+    for profile in overview.get("profiles") or []:
+        assigned = profile.get("groups") or {}
+        effective = profile.get("effective_permissions") or []
+        critical = sum(1 for item in effective if item.get("critical"))
+        conflicts = sum(1 for item in effective if item.get("effective") == "conflict")
+        profile_rows.append(
+            f"<tr><td>{html.escape(str(profile.get('display_name') or profile.get('profile_id')))}<div><code>{html.escape(str(profile.get('profile_id')))}</code></div></td>"
+            f"<td>{html.escape(', '.join(assigned.keys()) or '-')}</td><td>{html.escape(str(profile.get('sync_status') or 'none'))}</td>"
+            f"<td>{len(effective)}</td><td>{conflicts}</td><td>{critical}</td></tr>"
+        )
+    command_rows = []
+    for command in overview.get("commands") or []:
+        permission = str(command.get("permission") or "")
+        assign_form = "-"
+        if is_admin and permission:
+            assign_form = (
+                f"<form method='post' action='./permissions_action?action=assign_command_permission' class='inline-controls'>"
+                f"<input type='hidden' name='permission' value='{html.escape(permission)}'>"
+                f"<input name='groups' list='group-list' placeholder='default, builder'>"
+                f"<button type='submit'>Parken</button></form>"
+            )
+        command_rows.append(
+            f"<tr><td><code>{html.escape(str(command.get('command')))}</code></td><td>{html.escape(str(command.get('plugin') or '-'))}</td>"
+            f"<td>{html.escape(permission or '-')}</td><td>{html.escape(str(command.get('detection') or 'unknown'))}</td>"
+            f"<td>{html.escape(', '.join(command.get('aliases') or []) or '-')}</td><td>{html.escape(str(command.get('description') or '-'))}</td><td>{assign_form}</td></tr>"
+        )
+    audit_rows = []
+    for entry in overview.get("audit") or []:
+        audit_rows.append(
+            f"<tr><td>{html.escape(str(entry.get('timestamp') or ''))}</td><td>{html.escape(str(entry.get('actor') or ''))}</td>"
+            f"<td>{html.escape(str(entry.get('action') or ''))}</td><td>{html.escape(str(entry.get('target') or entry.get('profile_id') or ''))}</td>"
+            f"<td>{html.escape(str(entry.get('result') or ''))}</td></tr>"
+        )
+    admin_forms = ""
+    if is_admin:
+        admin_forms = f"""
+  <div class="panel">
+    <h2>Gruppenpflege</h2>
+    <form method="post" action="./permissions_action?action=create_group" class="inline-controls">
+      <input name="group" placeholder="builder">
+      <button type="submit">Gruppe erstellen</button>
+    </form>
+    <form method="post" action="./permissions_action?action=ensure_challenge_groups" class="inline-controls">
+      <button class="warning" type="submit">Challenge-Gruppen sicherstellen</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h2>Profilgruppe synchronisieren</h2>
+    <form method="post" action="./permissions_action?action=add_profile_group" class="config-form">
+      <div class="form-grid">
+        <label><span>Profil</span><select name="profile_id">{profile_options}</select></label>
+        <label><span>Gruppe</span><select name="group">{group_options}</select></label>
+        <label><span>Dauer optional</span><input name="duration" placeholder="7d"></label>
+      </div>
+      <button type="submit">Profil hinzufuegen</button>
+    </form>
+    <form method="post" action="./permissions_action?action=remove_profile_group" class="config-form">
+      <div class="form-grid">
+        <label><span>Profil</span><select name="profile_id">{profile_options}</select></label>
+        <label><span>Gruppe</span><select name="group">{group_options}</select></label>
+      </div>
+      <button class="warning" type="submit">Profil entfernen</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h2>Gruppen-Permission setzen</h2>
+    <form method="post" action="./permissions_action?action=set_group_permission" class="config-form">
+      <div class="form-grid">
+        <label><span>Gruppe</span><select name="group">{group_options}</select></label>
+        <label><span>Permission</span><input name="permission" placeholder="essentials.fly"></label>
+        <label><span>Wert</span><select name="value"><option value="true">true</option><option value="false">false</option></select></label>
+      </div>
+      <div class="checks"><label class="check"><input type="checkbox" name="allow_critical" value="true"><span>Kritische Permission bewusst erlauben</span></label></div>
+      <button type="submit">Permission setzen</button>
+    </form>
+  </div>"""
+    return f"""
+  <h1>Spieler & Rechte</h1>
+  {group_datalist}
+  {storage_hint}
+  <div class="panel">
+    <h2>Spielerprofile</h2>
+    <table><thead><tr><th>Profil</th><th>Profilgruppen</th><th>Sync</th><th>Effektive Nodes</th><th>Konflikte</th><th>Kritisch</th></tr></thead><tbody>{''.join(profile_rows) or "<tr><td colspan='6' class='empty'>Keine Profile.</td></tr>"}</tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Gruppen</h2>
+    <table><thead><tr><th>Gruppe</th><th>Name</th><th>Gewicht</th><th>Eltern</th><th>Mitglieder</th><th>Temporaer</th><th>Permissions</th><th>Prefix</th><th>Suffix</th></tr></thead><tbody>{''.join(group_rows) or "<tr><td colspan='9' class='empty'>Keine Gruppen aus LuckPerms gelesen.</td></tr>"}</tbody></table>
+  </div>
+  {admin_forms}
+  <div class="panel">
+    <h2>Commands</h2>
+    <table><thead><tr><th>Command</th><th>Plugin</th><th>Permission</th><th>Erkennung</th><th>Aliase</th><th>Beschreibung</th><th>Gruppen</th></tr></thead><tbody>{''.join(command_rows) or "<tr><td colspan='7' class='empty'>Keine Commands erkannt.</td></tr>"}</tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Audit</h2>
+    <table><thead><tr><th>Zeit</th><th>Actor</th><th>Aktion</th><th>Ziel</th><th>Resultat</th></tr></thead><tbody>{''.join(audit_rows) or "<tr><td colspan='5' class='empty'>Noch keine Audit-Eintraege.</td></tr>"}</tbody></table>
+  </div>"""
 
 
 def base_style():
@@ -2287,6 +3416,8 @@ class PluginBrowser(BaseHTTPRequestHandler):
                 folder=params.get("folder", ["plugins"])[0],
                 tab=params.get("tab", ["dashboard"])[0],
                 selected_player=params.get("player", [""])[0],
+                selected_combination=params.get("combo", [""])[0],
+                edit_challenge=params.get("edit_challenge", [""])[0],
                 sort_key=params.get("sort", ["name"])[0],
                 direction=params.get("dir", ["asc"])[0],
             )
@@ -2317,6 +3448,11 @@ class PluginBrowser(BaseHTTPRequestHandler):
             options = load_options()
             security = load_security_module()
             self.send_json({"xray_suspicion": security.xray_suspicion_status(options, security.data_paths(DATA_DIR))})
+            return
+        if parsed.path == "/api/security/autokick":
+            options = load_options()
+            security = load_security_module()
+            self.send_json({"autokick": security.autokick_status(options, security.data_paths(DATA_DIR))})
             return
         if parsed.path == "/security/punishments":
             self.send_html(render_security_punishments_page(is_admin=self.is_admin(load_options())))
@@ -2473,6 +3609,33 @@ class PluginBrowser(BaseHTTPRequestHandler):
             security = load_security_module()
             self.send_json(security.reset_xray_suspicion(security.data_paths(DATA_DIR)))
             return
+        if parsed.path in {"/api/security/autokick/global", "/api/security/autokick/rule", "/api/security/autokick/reset-stats", "/api/security/autokick/reset-rule", "/api/security/autokick/delete", "/api/security/autokick/disable-all"}:
+            options = load_options()
+            if not self.is_admin(options):
+                self.send_json({"error": "admin required"}, HTTPStatus.FORBIDDEN)
+                return
+            body = self.read_json_body()
+            if body is None:
+                return
+            security = load_security_module()
+            paths = security.data_paths(DATA_DIR)
+            try:
+                if parsed.path.endswith("/global"):
+                    payload = security.update_autokick_global(paths, body)
+                elif parsed.path.endswith("/rule"):
+                    payload = security.update_autokick_rule(paths, body.get("key", ""), body)
+                elif parsed.path.endswith("/reset-stats"):
+                    payload = security.reset_combination_stats(paths, body.get("key") or None)
+                elif parsed.path.endswith("/reset-rule"):
+                    payload = security.reset_autokick_rule(paths, body.get("key", ""))
+                elif parsed.path.endswith("/delete"):
+                    payload = security.delete_combination(paths, body.get("key", ""))
+                else:
+                    payload = security.disable_all_autokick_rules(paths)
+                self.send_json({"autokick": payload})
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
         if parsed.path == "/security/punishments/save":
             options = load_options()
             if not self.is_admin(options):
@@ -2516,6 +3679,10 @@ class PluginBrowser(BaseHTTPRequestHandler):
             params = parse_qs(parsed.query)
             self.backup_action(params.get("action", [""])[0], params.get("backup", [""])[0])
             return
+        if parsed.path == "/world_action":
+            params = parse_qs(parsed.query)
+            self.world_action(params.get("action", [""])[0], params.get("world", [""])[0])
+            return
         if parsed.path == "/autorefresh_action":
             self.autorefresh_action()
             return
@@ -2536,6 +3703,14 @@ class PluginBrowser(BaseHTTPRequestHandler):
             params = parse_qs(parsed.query)
             self.player_action(params.get("action", [""])[0], params.get("player", [""])[0])
             return
+        if parsed.path == "/challenge_action":
+            params = parse_qs(parsed.query)
+            self.challenge_action(params.get("action", [""])[0])
+            return
+        if parsed.path == "/permissions_action":
+            params = parse_qs(parsed.query)
+            self.permissions_action(params.get("action", [""])[0])
+            return
         if parsed.path == "/playit_action":
             params = parse_qs(parsed.query)
             self.playit_action(params.get("action", [""])[0])
@@ -2545,16 +3720,14 @@ class PluginBrowser(BaseHTTPRequestHandler):
     def handle_security_page_action(self, action):
         options = load_options()
         if action == "reconcile":
-            if not self.is_admin(options):
-                self.render_index("Security-Konfiguration ist nur im Adminmodus verfuegbar.", tab="admin")
+            if not self.require_jar_admin(options):
                 return
             security = load_security_module()
             security.prepare_security(options, security.data_paths(DATA_DIR))
             self.render_index("Security-Konfiguration wurde geprueft. Aenderungen wirken beim naechsten Neustart.", tab="admin")
             return
         if action == "grim_beta":
-            if not self.is_admin(options):
-                self.render_index("Grim-Vorabversionen koennen nur im Adminmodus aktiviert werden.", tab="admin")
+            if not self.require_jar_admin(options):
                 return
             options["grim_enabled"] = True
             options["grim_update_channel"] = "beta"
@@ -2618,6 +3791,103 @@ class PluginBrowser(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.render_index(f"Max-Score konnte nicht zurueckgesetzt werden: {exc}", tab="players")
             return
+        if action == "grim_reset_player":
+            if not self.is_admin(options):
+                self.render_index("Grim-Score zuruecksetzen ist nur im Adminmodus verfuegbar.")
+                return
+            form = parse_urlencoded_form(self)
+            if form is None:
+                return
+            security = load_security_module()
+            try:
+                result = security.reset_grim_player(security.data_paths(DATA_DIR), form.get("player", ""), form.get("target", "both"))
+                self.render_index(f"Grim-Score fuer {result.get('player')} wurde zurueckgesetzt.", tab="players", selected_player=result.get("player", ""))
+            except Exception as exc:
+                self.render_index(f"Grim-Score konnte nicht zurueckgesetzt werden: {exc}", tab="players")
+            return
+        if action == "security_reset_player":
+            if not self.is_admin(options):
+                self.render_index("Security-Score zuruecksetzen ist nur im Adminmodus verfuegbar.")
+                return
+            form = parse_urlencoded_form(self)
+            if form is None:
+                return
+            security = load_security_module()
+            try:
+                result = security.reset_security_player(security.data_paths(DATA_DIR), form.get("player", ""), form.get("target", "both"))
+                self.render_index(f"Security-Scores fuer {result.get('player')} wurden zurueckgesetzt.", tab="players", selected_player=result.get("player", ""))
+            except Exception as exc:
+                self.render_index(f"Security-Score konnte nicht zurueckgesetzt werden: {exc}", tab="players")
+            return
+        if action == "autokick_global":
+            if not self.is_admin(options):
+                self.render_index("Kickconfig ist nur im Adminmodus verfuegbar.", tab="kickconfig")
+                return
+            form = parse_urlencoded_form(self)
+            if form is None:
+                return
+            security = load_security_module()
+            payload = {
+                "enabled": str(form.get("enabled") or "false").lower() == "true",
+                "combination_window_seconds": form.get("combination_window_seconds"),
+                "combination_settle_seconds": form.get("combination_settle_seconds"),
+                "default_cooldown_seconds": form.get("default_cooldown_seconds"),
+            }
+            security.update_autokick_global(security.data_paths(DATA_DIR), payload)
+            self.render_index("Globale Kickconfig wurde gespeichert.", tab="kickconfig")
+            return
+        if action == "autokick_rule":
+            if not self.is_admin(options):
+                self.render_index("Kickconfig ist nur im Adminmodus verfuegbar.", tab="kickconfig")
+                return
+            form = parse_urlencoded_form(self)
+            if form is None:
+                return
+            security = load_security_module()
+            key = form.get("key", "")
+            payload = {
+                "enabled": str(form.get("enabled") or "false").lower() == "true",
+                "autokick": str(form.get("autokick") or "false").lower() == "true",
+                "match_mode": form.get("match_mode", "exact"),
+                "minimum_confidence": form.get("minimum_confidence", "high"),
+                "block_on_false_positive_context": str(form.get("block_on_false_positive_context") or "true").lower() == "true",
+                "rcon_alert_target": form.get("rcon_alert_target", "off"),
+                "rcon_alert_players": form.get("rcon_alert_players", ""),
+                "cooldown_seconds": form.get("cooldown_seconds", "300"),
+            }
+            security.update_autokick_rule(security.data_paths(DATA_DIR), key, payload)
+            self.render_index("Kombinationsregel wurde gespeichert.", tab="kickconfig", selected_combination=security.build_combination_key(key.split("|")))
+            return
+        if action in {"autokick_reset_stats", "autokick_reset_rule", "autokick_delete", "autokick_disable_all", "autokick_reset_all_stats"}:
+            if not self.is_admin(options):
+                self.render_index("Kickconfig ist nur im Adminmodus verfuegbar.", tab="kickconfig")
+                return
+            form = parse_urlencoded_form(self) if action not in {"autokick_disable_all", "autokick_reset_all_stats"} else {}
+            if form is None:
+                return
+            security = load_security_module()
+            key = form.get("key", "") if isinstance(form, dict) else ""
+            try:
+                if action == "autokick_reset_stats":
+                    security.reset_combination_stats(security.data_paths(DATA_DIR), key)
+                    message = "Kombinationsstatistik wurde zurueckgesetzt."
+                elif action == "autokick_reset_rule":
+                    security.reset_autokick_rule(security.data_paths(DATA_DIR), key)
+                    message = "Kombinationsregel wurde zurueckgesetzt."
+                elif action == "autokick_delete":
+                    security.delete_combination(security.data_paths(DATA_DIR), key)
+                    message = "Kombination wurde geloescht."
+                    key = ""
+                elif action == "autokick_disable_all":
+                    security.disable_all_autokick_rules(security.data_paths(DATA_DIR))
+                    message = "Alle Autokick-Regeln wurden deaktiviert."
+                else:
+                    security.reset_combination_stats(security.data_paths(DATA_DIR))
+                    message = "Alle Kombinationsstatistiken wurden zurueckgesetzt."
+                self.render_index(message, tab="kickconfig", selected_combination=key)
+            except Exception as exc:
+                self.render_index(f"Kickconfig-Aktion fehlgeschlagen: {exc}", tab="kickconfig", selected_combination=key)
+            return
         if action == "xray_rules":
             if not self.is_admin(options):
                 self.render_index("Xray-Regeln speichern ist nur im Adminmodus verfuegbar.", tab="admin")
@@ -2678,12 +3948,18 @@ class PluginBrowser(BaseHTTPRequestHandler):
     def admin_user(self, options):
         return matching_admin_user(self.headers, options)
 
-    def render_index(self, message="", folder="plugins", cookie_header="", tab="dashboard", selected_player="", sort_key="name", direction="asc"):
+    def require_jar_admin(self, options=None):
+        if self.is_admin(load_options() if options is None else options):
+            return True
+        self.send_json({"error": "JAR-Aenderungen sind nur im Adminmodus erlaubt."}, HTTPStatus.FORBIDDEN)
+        return False
+
+    def render_index(self, message="", folder="plugins", cookie_header="", tab="dashboard", selected_player="", selected_combination="", edit_challenge="", sort_key="name", direction="asc"):
         folder = folder_key(folder)
         tab = str(tab or "dashboard").lower()
         if tab in {"plugins", "mods"}:
             folder = tab
-        if tab not in {"dashboard", "players", "security", "systemmessages", "backup", "plugins", "mods", "admin"}:
+        if tab not in {"dashboard", "players", "rights", "challenges", "security", "alerts", "kickconfig", "systemmessages", "backup", "worlds", "plugins", "mods", "admin"}:
             tab = "dashboard"
         root = folder_dir(folder)
         status = status_payload()
@@ -2711,12 +3987,13 @@ class PluginBrowser(BaseHTTPRequestHandler):
         pending_slot = str(status.get("pending_slot") or "")
         autorefresh_disabled_until = read_autorefresh_disabled_until(control_state)
         autorefresh_paused = autorefresh_disabled_until > int(time.time())
+        autorefresh_allowed_tab = tab in {"dashboard", "backup", "worlds"}
         auto_refresh = (
             "<meta http-equiv=\"refresh\" content=\"3\">"
-            if not autorefresh_paused and (pending_slot or (control_state in {"starting", "stopping"} and not status.get("online")) or playit_state in {"starting", "stopping"})
+            if autorefresh_allowed_tab and not autorefresh_paused and (pending_slot or (control_state in {"starting", "stopping"} and not status.get("online")) or playit_state in {"starting", "stopping"})
             else ""
         )
-        active_slot_value = str(status.get("active_slot", "CUSTOM"))
+        active_slot_value = str(status.get("active_world_id") or status.get("active_slot", "world"))
         active_slot = html.escape(active_slot_value)
         active_world = html.escape(str(status.get("active_world", "unknown")))
         server_name = html.escape(str(status.get("active_server_name", "unknown")))
@@ -2732,18 +4009,20 @@ class PluginBrowser(BaseHTTPRequestHandler):
         can_stop = server_online or control_state == "starting"
         can_restart = server_online and not disruptive_disabled
         slot_options = []
-        slot_labels = {
-            "CUSTOM": status.get("active_world", "CUSTOM"),
-            "WORLD_1": status.get("world_1_name", "WORLD_1"),
-            "WORLD_2": status.get("world_2_name", "WORLD_2"),
-            "WORLD_3": status.get("world_3_name", "WORLD_3"),
-        }
-        for slot in ("CUSTOM", "WORLD_1", "WORLD_2", "WORLD_3"):
-            selected = " selected" if slot == active_slot_value else ""
-            label = html.escape(f"{slot} - {slot_labels.get(slot) or slot}")
-            slot_options.append(f"<option value='{slot}'{selected}>{label}</option>")
+        dynamic_worlds = status.get("worlds_dynamic") or []
+        for item in dynamic_worlds:
+            if item.get("archived") or item.get("status") in {"Missing", "Fehlerhaft"}:
+                continue
+            world_id = str(item.get("id") or item.get("folder") or "")
+            selected = " selected" if world_id == active_slot_value else ""
+            label = html.escape(f"{item.get('display_name') or item.get('folder')} - {item.get('folder')}")
+            slot_options.append(f"<option value='{html.escape(world_id)}'{selected}>{label}</option>")
+        if not slot_options:
+            fallback_world = str(status.get("active_world_id") or status.get("active_world") or options.get("active_world") or "world")
+            fallback_label = str(status.get("active_world") or fallback_world)
+            slot_options.append(f"<option value='{html.escape(fallback_world)}' selected>{html.escape(fallback_label)}</option>")
         start_button = "<button type='submit' formaction='./command?action=start'>Start</button>" if can_start else ""
-        switch_button = f"<button type='submit' formaction='./command?action=world_slot'{disable_attr}{restart_title}>Welt wechseln</button>"
+        switch_button = f"<button type='submit' formaction='./command?action=world'{disable_attr}{restart_title}>Welt wechseln</button>"
         world_control_form = (
             "<form method='post' class='inline-controls control-form'>"
             f"<select name='slot'>{''.join(slot_options)}</select>"
@@ -2774,43 +4053,44 @@ class PluginBrowser(BaseHTTPRequestHandler):
             if is_admin
             else ""
         )
-        for configured in FOLDERS.values():
-            configured.mkdir(parents=True, exist_ok=True)
-        rows = []
-        for path in sorted(root.glob("*.jar"), key=lambda item: item.name.lower()):
-            size_mb = path.stat().st_size / 1024 / 1024
-            name = html.escape(path.name)
-            url_name = quote(path.name)
-            descriptor = jar_plugin_descriptor(path) if folder == "plugins" else {"name": "", "valid": None, "warning": ""}
-            internal_name = html.escape(descriptor.get("name") or "-")
-            if descriptor.get("valid") is False:
-                jar_status = f"<span class='bad'>{html.escape(descriptor.get('warning') or 'ungueltig')}</span>"
-                disable_form = (
-                    f"<form method='post' action='./jar_action?action=disable&name={url_name}' "
-                    "onsubmit=\"return confirm('Plugin-JAR deaktivieren und nach plugins-disabled verschieben?')\">"
-                    "<button class='warning' type='submit'>Deaktivieren</button></form>"
+        if tab in {"plugins", "mods"}:
+            for configured in FOLDERS.values():
+                configured.mkdir(parents=True, exist_ok=True)
+            rows = []
+            for path in sorted(root.glob("*.jar"), key=lambda item: item.name.lower()):
+                size_mb = path.stat().st_size / 1024 / 1024
+                name = html.escape(path.name)
+                url_name = quote(path.name)
+                descriptor = jar_plugin_descriptor(path) if folder == "plugins" else {"name": "", "valid": None, "warning": ""}
+                internal_name = html.escape(descriptor.get("name") or "-")
+                if descriptor.get("valid") is False:
+                    jar_status = f"<span class='bad'>{html.escape(descriptor.get('warning') or 'ungueltig')}</span>"
+                    disable_form = (
+                        f"<form method='post' action='./jar_action?action=disable&name={url_name}' "
+                        "onsubmit=\"return confirm('Plugin-JAR deaktivieren und nach plugins-disabled verschieben?')\">"
+                        f"<button class='warning' type='submit'>Deaktivieren</button></form>"
+                    )
+                elif descriptor.get("valid") is True:
+                    jar_status = "<span class='good'>OK</span>"
+                    disable_form = ""
+                else:
+                    jar_status = "<span class='muted'>n/a</span>"
+                    disable_form = ""
+                rows.append(
+                    f"<tr><td>{name}</td><td>{internal_name}</td><td>{jar_status}</td><td>{size_mb:.1f} MB</td>"
+                    f"<td><a class='button' href='./download?folder={folder}&name={url_name}'>Download</a>"
+                    f"{disable_form}"
+                    f"<form method='post' action='./delete?folder={folder}&name={url_name}' onsubmit=\"return confirm('Datei wirklich loeschen?')\">"
+                    f"<button class='danger' type='submit'>Loeschen</button></form></td></tr>"
                 )
-            elif descriptor.get("valid") is True:
-                jar_status = "<span class='good'>OK</span>"
-                disable_form = ""
-            else:
-                jar_status = "<span class='muted'>n/a</span>"
-                disable_form = ""
-            rows.append(
-                f"<tr><td>{name}</td><td>{internal_name}</td><td>{jar_status}</td><td>{size_mb:.1f} MB</td>"
-                f"<td><a class='button' href='./download?folder={folder}&name={url_name}'>Download</a>"
-                f"{disable_form}"
-                f"<form method='post' action='./delete?folder={folder}&name={url_name}' onsubmit=\"return confirm('Datei wirklich loeschen?')\">"
-                f"<button class='danger' type='submit'>Loeschen</button></form></td></tr>"
+            table = "\n".join(rows) or "<tr><td colspan='5' class='empty'>Keine JARs vorhanden.</td></tr>"
+            tabs = " ".join(
+                f"<a class='tab {'active' if key == folder else ''}' href='./?tab={key}'>{label}</a>"
+                for key, label in (("plugins", "Plugins"), ("mods", "Mods"))
             )
-        table = "\n".join(rows) or "<tr><td colspan='5' class='empty'>Keine JARs vorhanden.</td></tr>"
-        tabs = " ".join(
-            f"<a class='tab {'active' if key == folder else ''}' href='./?tab={key}'>{label}</a>"
-            for key, label in (("plugins", "Plugins"), ("mods", "Mods"))
-        )
         top_tabs = " ".join(
             f"<a class='tab {'active' if key == tab else ''}' href='./?tab={key}'>{label}</a>"
-            for key, label in (("dashboard", "Dashboard"), ("players", "Spieler"), ("security", "Security"), ("systemmessages", "Systemmessages"), ("backup", "Backup"), ("plugins", "Plugins"), ("mods", "Mods"), ("admin", "Admin"))
+            for key, label in (("dashboard", "Dashboard"), ("players", "Spieler"), ("rights", "Spieler & Rechte"), ("challenges", "Challenges"), ("security", "Security"), ("alerts", "Alerts"), ("kickconfig", "Kickconfig"), ("systemmessages", "Systemmessages"), ("backup", "Backup"), ("worlds", "Welten"), ("plugins", "Plugins"), ("mods", "Mods"), ("admin", "Admin"))
         )
         status_panel = f"""
   <div class="panel">
@@ -2818,7 +4098,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
       <div class="metric"><div class="label">Status</div><div class="value {online_class}">{online_text}</div></div>
       <div class="metric"><div class="label">Spieler</div><div class="value">{html.escape(str(player_text))}</div></div>
       <div class="metric"><div class="label">Welt</div><div class="value">{active_world}</div></div>
-      <div class="metric"><div class="label">Slot</div><div class="value">{active_slot}</div></div>
+      <div class="metric"><div class="label">Welt-ID</div><div class="value">{active_slot}</div></div>
       <div class="metric"><div class="label">Server</div><div class="value">{server_name}</div></div>
       <div class="metric"><div class="label">Typ</div><div class="value">{server_type}</div></div>
     </div>
@@ -2832,7 +4112,8 @@ class PluginBrowser(BaseHTTPRequestHandler):
     {pending_slot_hint}
     {f"<div class='hint'>Neustart und Weltwechsel sind gesperrt, solange {players_online} Spieler online sind.</div>" if disruptive_disabled else ""}
   </div>"""
-        jar_panel = f"""
+        if tab in {"plugins", "mods"}:
+            jar_panel = f"""
   <h1>JAR Explorer</h1>
   <div class="tabs">{tabs}</div>
   <div class="panel">
@@ -2849,37 +4130,41 @@ class PluginBrowser(BaseHTTPRequestHandler):
       <tbody>{table}</tbody>
     </table>
   </div>"""
-        dashboard_content = f"""
+        # Render only the selected tab; inactive panels may perform expensive I/O.
+        if tab == "dashboard":
+            tab_content = f"""
   {status_panel}
   {control_panel}
   {render_security_panel(options, status, False)}
   {render_bedrock_panel(status, options, is_admin)}
-  {render_playit_panel(options, status, is_admin) if (is_admin or bool(options.get("playit_enabled")) or str(options.get("playit_public_address") or "").strip()) else ""}
-  {render_player_user_panel(options, status)}"""
-        players_content = render_player_intelligence_panel(status, options, selected_player=selected_player, is_admin=is_admin, sort_key=sort_key, direction=direction)
-        security_content = render_security_panel(options, status, False, show_moderation=True)
-        systemmessages_content = render_systemmessages_panel(options, status, is_admin)
-        backup_content = render_backup_panel(options, status, is_admin)
-        admin_content = (
-            f"""
-  {render_admin_gate(options, is_admin, is_ha_admin, admin_user, detected_users)}
-  {render_autorefresh_panel(autorefresh_disabled_until)}
-  {render_security_panel(options, status, True)}
-  {render_player_admin_panel(options, status)}
-  {render_config_panel(options)}"""
-            if is_admin
-            else render_admin_gate(options, is_admin, is_ha_admin, admin_user, detected_users)
-        )
-        tab_content = {
-            "dashboard": dashboard_content,
-            "players": players_content,
-            "security": security_content,
-            "systemmessages": systemmessages_content,
-            "backup": backup_content,
-            "plugins": jar_panel,
-            "mods": jar_panel,
-            "admin": admin_content,
-        }[tab]
+        {render_playit_panel(options, status, is_admin) if (is_admin or bool(options.get("playit_enabled")) or str(options.get("playit_public_address") or "").strip()) else ""}
+        {render_player_user_panel(options, status)}"""
+        elif tab == "players":
+            tab_content = render_player_intelligence_panel(status, options, selected_player=selected_player, is_admin=is_admin, sort_key=sort_key, direction=direction)
+        elif tab == "rights":
+            tab_content = render_permissions_panel(status, options, is_admin=is_admin)
+        elif tab == "challenges":
+            tab_content = render_challenges_panel(status, options, is_admin=is_admin, edit_challenge_id=edit_challenge)
+        elif tab == "security":
+            tab_content = render_security_panel(options, status, False, show_moderation=True)
+        elif tab == "alerts":
+            tab_content = render_security_alerts_panel(status, options, is_admin)
+        elif tab == "kickconfig":
+            tab_content = render_kickconfig_panel(status, options, is_admin, selected_combination)
+        elif tab == "systemmessages":
+            tab_content = render_systemmessages_panel(options, status, is_admin)
+        elif tab == "backup":
+            tab_content = render_backup_panel(options, status, is_admin)
+        elif tab == "worlds":
+            tab_content = render_worlds_panel(options, status, is_admin)
+        elif tab == "admin":
+            gate = render_admin_gate(options, is_admin, is_ha_admin, admin_user, detected_users, logout_form="admin-logout")
+            if is_admin:
+                tab_content = render_config_panel(options, gate)
+            else:
+                tab_content = gate
+        else:
+            tab_content = jar_panel
         page = f"""<!doctype html>
 <html lang="de">
 <head>
@@ -2915,6 +4200,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
     .world-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }}
     .player-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }}
     .player-card {{ background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; }}
+    .world-card {{ background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; margin-bottom: 12px; }}
     .player-head {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 14px; }}
     .player-head h3 {{ margin: 0 0 4px; color: #f5f5f5; }}
     .badges {{ display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }}
@@ -2948,6 +4234,14 @@ class PluginBrowser(BaseHTTPRequestHandler):
     .muted {{ color: #aaa; }}
     .hint {{ color: #ffd080; margin-top: 10px; }}
     code {{ background: #090909; padding: 2px 5px; border-radius: 4px; }}
+    .mobile-worlds {{ display: none; }}
+    @media (max-width: 760px) {{
+      body {{ padding: 12px; }}
+      .desktop-worlds {{ display: none; }}
+      .mobile-worlds {{ display: block; }}
+      .tab {{ margin-bottom: 8px; }}
+      .control-form select {{ min-width: 100%; }}
+    }}
   </style>
 </head>
 <body>
@@ -2968,7 +4262,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
 
     def redirect_home(self, cookie_header="", tab="dashboard"):
         tab = str(tab or "dashboard").lower()
-        if tab not in {"dashboard", "players", "security", "systemmessages", "backup", "plugins", "mods", "admin"}:
+        if tab not in {"dashboard", "players", "rights", "challenges", "security", "alerts", "kickconfig", "systemmessages", "backup", "worlds", "plugins", "mods", "admin"}:
             tab = "dashboard"
         self.send_response(HTTPStatus.SEE_OTHER)
         self.send_header("Location", "./" if tab == "dashboard" else f"./?tab={tab}")
@@ -3028,7 +4322,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
         if form is None:
             return
         return_tab = str(form.get("return_tab") or "dashboard").lower()
-        if return_tab not in {"dashboard", "players", "security", "systemmessages", "backup", "plugins", "mods", "admin"}:
+        if return_tab not in {"dashboard", "players", "rights", "challenges", "security", "alerts", "kickconfig", "systemmessages", "backup", "worlds", "plugins", "mods", "admin"}:
             return_tab = "dashboard"
         def render_action_result(message):
             self.render_index(message, tab=return_tab)
@@ -3090,6 +4384,261 @@ class PluginBrowser(BaseHTTPRequestHandler):
         except Exception as exc:
             render_action_result(f"Spieler-Aktion fehlgeschlagen: {exc}")
 
+    def challenge_action(self, action):
+        options = load_options()
+        if not self.is_admin(options):
+            self.render_index("Challenge-Verwaltung ist nur im Adminmodus verfuegbar.", tab="challenges")
+            return
+        form = parse_urlencoded_form(self)
+        if form is None:
+            return
+        challenge = load_challenge_module()
+        paths = challenge.data_paths(DATA_DIR)
+        try:
+            if action == "link_accounts":
+                account_keys = [value for key, value in form.items() if key.startswith("account_") and value]
+                challenge.link_accounts(paths, account_keys, form.get("display_name", ""))
+                self.render_index("Accounts wurden zu einem Spielerprofil verbunden.", tab="players")
+                return
+            if action == "unlink_account":
+                challenge.unlink_account(paths, form.get("account_key", ""))
+                self.render_index("Account wurde in ein eigenes Spielerprofil getrennt.", tab="players")
+                return
+            if action == "update_profile":
+                profile = challenge.update_profile(
+                    paths,
+                    form.get("profile_id", ""),
+                    {
+                        "display_name": form.get("display_name", ""),
+                        "current_title": form.get("current_title", ""),
+                        "tags": form.get("tags", ""),
+                        "birthday": form.get("birthday", ""),
+                        "enabled": form.get("enabled") == "true",
+                        "external_progress_enabled": form.get("external_progress_enabled") == "true",
+                    },
+                )
+                title = str(profile.get("current_title") or "").strip()
+                if title:
+                    for command in challenge.visible_title_commands(paths, profile.get("profile_id"), title):
+                        try:
+                            rcon_command(options, command)
+                        except Exception:
+                            pass
+                self.render_index("Spielerprofil wurde gespeichert.", tab="players")
+                return
+            if action == "save_challenge":
+                selected_profiles = [form.get("selected_profile", "")] if form.get("selected_profile") else []
+                objective_indexes = sorted(
+                    {
+                        int(match.group(1))
+                        for key in form
+                        for match in [re.fullmatch(r"objective_(\d+)_id", str(key))]
+                        if match
+                    }
+                )
+                objectives = []
+                for idx in objective_indexes:
+                    objective_id = str(form.get(f"objective_{idx}_id") or f"goal_{idx}").strip()
+                    objective_name = str(form.get(f"objective_{idx}_name") or objective_id).strip()
+                    objective_target = str(form.get(f"objective_{idx}_target") or "1").strip()
+                    if not objective_id and not objective_target:
+                        continue
+                    objectives.append(
+                        {
+                            "id": objective_id or f"goal_{idx}",
+                            "name": objective_name or objective_id or f"Aufgabe {idx}",
+                            "type": form.get(f"objective_{idx}_type", "block_break"),
+                            "material": form.get(f"objective_{idx}_material", ""),
+                            "target": objective_target or "1",
+                            "world_scope": form.get(f"objective_{idx}_world_scope", "all"),
+                            "count_mode": "challenge_delta",
+                        }
+                    )
+                if not objectives:
+                    objectives = [
+                        {
+                            "id": form.get("objective_id", "main_goal"),
+                            "name": form.get("objective_id", "main_goal"),
+                            "type": form.get("objective_type", "block_break"),
+                            "material": form.get("material", ""),
+                            "target": form.get("target", "1"),
+                            "world_scope": "all",
+                            "count_mode": "challenge_delta",
+                        }
+                    ]
+                payload = {
+                    "challenge_id": form.get("challenge_id", ""),
+                    "name": form.get("name", ""),
+                    "description": form.get("description", ""),
+                    "category": form.get("category", ""),
+                    "icon": form.get("icon", ""),
+                    "participant_mode": form.get("participant_mode", "all_known"),
+                    "selected_profiles": selected_profiles,
+                    "start_mode": form.get("start_mode", "manual"),
+                    "start_at": form.get("start_at", ""),
+                    "end_mode": form.get("end_mode", "manual"),
+                    "end_at": form.get("end_at", ""),
+                    "duration_seconds": form.get("duration_seconds", "0"),
+                    "winner_mode": form.get("winner_mode", "first_completion"),
+                    "tie_break": form.get("tie_break", "manual_decision"),
+                    "title": form.get("title", ""),
+                    "allow_late_join": form.get("allow_late_join") == "true",
+                    "exclude_ops": form.get("exclude_ops") == "true",
+                    # A form can never create a running challenge: start only via "start" or the scheduler.
+                    "status": form.get("status") if form.get("status") in {"draft", "planned"} else "planned",
+                    "ranking_objective_id": objectives[0].get("id") if objectives else "",
+                    "objectives": objectives,
+                }
+                saved = challenge.save_challenge(paths, payload)
+                status = status_payload()
+                overview = challenge_overview(status, options)
+                validation = challenge.validate_challenge(saved, overview.get("profiles") or [], status.get("worlds_dynamic") or [])
+                message = "Challenge wurde geplant." if validation.get("valid") else "Challenge wurde gespeichert, ist aber noch ungueltig: " + "; ".join(validation.get("errors") or [])
+                if saved.get("status") == "active":
+                    try:
+                        rcon_command(options, f"say [Challenge] {saved.get('name') or saved.get('challenge_id')} wurde aktualisiert.")
+                    except Exception:
+                        pass
+                    message = "Aktive Challenge wurde live aktualisiert."
+                self.render_index(message, tab="challenges")
+                return
+            if action == "start":
+                status = status_payload()
+                overview = challenge_overview(status, options)
+                started = challenge.start_challenge(paths, form.get("challenge_id", ""), overview.get("profiles") or [], status.get("worlds_dynamic") or [])
+                try:
+                    rcon_command(options, f"say [Challenge] {started.get('name') or started.get('challenge_id')} wurde gestartet.")
+                except Exception:
+                    pass
+                self.render_index("Challenge wurde gestartet und live angekuendigt.", tab="challenges")
+                return
+            if action == "deactivate":
+                deactivated = challenge.deactivate_challenge(paths, form.get("challenge_id", ""))
+                try:
+                    rcon_command(options, f"say [Challenge] {deactivated.get('name') or deactivated.get('challenge_id')} wurde deaktiviert.")
+                except Exception:
+                    pass
+                self.render_index("Challenge wurde deaktiviert.", tab="challenges")
+                return
+            if action == "complete":
+                # Same completion path as the scheduler (winners, journal, history).
+                completed = load_challenge_api_module().end(paths, form.get("challenge_id", ""))
+                winner = completed.get("winner_profile_id")
+                if winner:
+                    permissions = load_permissions_module()
+                    status = status_payload()
+                    profiles = challenge_overview(status, options).get("profiles") or []
+                    perm_paths = permissions.data_paths(DATA_DIR)
+                    permissions.ensure_managed_challenge_groups(perm_paths, options, rcon_command, "challenge_system")
+                    permissions.rotate_exclusive_winner(perm_paths, options, rcon_command, profiles, winner, "challenge_system")
+                    summary = challenge.completion_summary(paths, form.get("challenge_id", ""))
+                    try:
+                        rcon_command(options, f"say [Challenge] {summary.get('name') or completed.get('name') or completed.get('challenge_id')} gewonnen von {summary.get('winner_name') or winner}. Titel: {summary.get('title') or '-'}")
+                    except Exception:
+                        pass
+                self.render_index("Challenge wurde abgeschlossen und archiviert.", tab="challenges")
+                return
+            if action == "duplicate":
+                load_challenge_api_module().duplicate(paths, form.get("challenge_id", ""))
+                self.render_index("Challenge wurde dupliziert.", tab="challenges")
+                return
+            if action == "delete":
+                existing = challenge.get_challenge(paths, form.get("challenge_id", ""))
+                challenge.delete_challenge(paths, form.get("challenge_id", ""), allow_active=True)
+                if existing and existing.get("status") == "active":
+                    try:
+                        rcon_command(options, f"say [Challenge] {existing.get('name') or existing.get('challenge_id')} wurde geloescht.")
+                    except Exception:
+                        pass
+                self.render_index("Challenge wurde geloescht.", tab="challenges")
+                return
+            self.render_index("Unbekannte Challenge-Aktion.", tab="challenges")
+        except Exception as exc:
+            self.render_index(f"Challenge-Aktion fehlgeschlagen: {exc}", tab="challenges")
+
+    def permissions_action(self, action):
+        options = load_options()
+        if not self.is_admin(options):
+            self.render_index("Rechteverwaltung ist nur im Adminmodus verfuegbar.", tab="rights")
+            return
+        form = parse_urlencoded_form(self)
+        if form is None:
+            return
+        permissions = load_permissions_module()
+        paths = permissions.data_paths(DATA_DIR)
+        status = status_payload()
+        profiles = challenge_overview(status, options).get("profiles") or []
+        profiles_by_id = {str(profile.get("profile_id")): profile for profile in profiles}
+        actor = self.admin_user(options) or "ingress"
+        try:
+            if action == "create_group":
+                permissions.create_group(paths, options, rcon_command, form.get("group", ""), actor)
+                self.render_index("LuckPerms-Gruppe wurde angelegt oder als Auftrag gesendet.", tab="rights")
+                return
+            if action == "ensure_challenge_groups":
+                permissions.ensure_managed_challenge_groups(paths, options, rcon_command, actor)
+                self.render_index("Challenge-Gruppen wurden geprueft/angelegt.", tab="rights")
+                return
+            if action == "enable_yaml_storage":
+                result = permissions.ensure_yaml_storage_config(paths, force=True)
+                quiet_result = permissions.ensure_log_notify_disabled(paths)
+                permissions.append_audit(
+                    paths,
+                    {
+                        "actor": actor,
+                        "action": "enable_yaml_storage",
+                        "target": "LuckPerms/config.yml",
+                        "result": result.get("status"),
+                        "changed": result.get("changed"),
+                        "quiet_result": quiet_result,
+                    },
+                )
+                self.render_index(result.get("message", "LuckPerms YAML-Storage wurde vorbereitet.") + " " + quiet_result.get("message", "") + " Bitte Minecraft neu starten.", tab="rights")
+                return
+            if action == "add_profile_group":
+                profile = profiles_by_id.get(str(form.get("profile_id") or ""))
+                if not profile:
+                    raise ValueError("Profil nicht gefunden.")
+                permissions.add_profile_to_group(paths, options, rcon_command, profile, form.get("group", ""), form.get("duration", ""), actor)
+                self.render_index("Profilgruppe wurde auf verbundene Accounts synchronisiert.", tab="rights")
+                return
+            if action == "remove_profile_group":
+                profile = profiles_by_id.get(str(form.get("profile_id") or ""))
+                if not profile:
+                    raise ValueError("Profil nicht gefunden.")
+                permissions.remove_profile_from_group(paths, options, rcon_command, profile, form.get("group", ""), actor)
+                self.render_index("Profilgruppe wurde entfernt und synchronisiert.", tab="rights")
+                return
+            if action == "set_group_permission":
+                permissions.set_group_permission(
+                    paths,
+                    options,
+                    rcon_command,
+                    form.get("group", ""),
+                    form.get("permission", ""),
+                    str(form.get("value") or "true").lower() == "true",
+                    actor,
+                    form.get("allow_critical") == "true",
+                )
+                self.render_index("Gruppen-Permission wurde gesetzt.", tab="rights")
+                return
+            if action == "assign_command_permission":
+                permissions.set_permission_for_groups(
+                    paths,
+                    options,
+                    rcon_command,
+                    form.get("groups", ""),
+                    form.get("permission", ""),
+                    True,
+                    actor,
+                    form.get("allow_critical") == "true",
+                )
+                self.render_index("Command-Permission wurde an die Gruppe(n) geparkt.", tab="rights")
+                return
+            self.render_index("Unbekannte Rechte-Aktion.", tab="rights")
+        except Exception as exc:
+            self.render_index(f"Rechte-Aktion fehlgeschlagen: {exc}", tab="rights")
+
     def playit_action(self, action):
         options = load_options()
         is_admin = self.is_admin(options)
@@ -3133,7 +4682,7 @@ class PluginBrowser(BaseHTTPRequestHandler):
             return
         try:
             if action == "backup_now":
-                world = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(form.get("world") or options.get("level_name") or "world")).strip("-")
+                world = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(form.get("world") or options.get("active_world") or "world")).strip("-")
                 enqueue_command("backup_now", slot=world or "world")
                 self.render_index("Backup wurde angefordert. Der Controller erstellt es im Hintergrund.", tab="backup")
                 return
@@ -3162,10 +4711,100 @@ class PluginBrowser(BaseHTTPRequestHandler):
         except Exception as exc:
             self.render_index(f"Backup-Aktion fehlgeschlagen: {exc}", tab="backup")
 
-    def jar_action(self, action, name=""):
+    def world_action(self, action, world=""):
         options = load_options()
         if not self.is_admin(options):
-            self.render_index("JAR-Aktionen sind nur im Adminmodus verfuegbar.", tab="plugins")
+            self.render_index("Welt-Aktionen sind nur im Adminmodus verfuegbar.", tab="worlds")
+            return
+        form = parse_urlencoded_form(self)
+        if form is None:
+            return
+        manager = load_world_manager_module()
+        operation_locked = False
+        activation_reservation = None
+        try:
+            if not manager.acquire_operation_lock(DATA_DIR):
+                self.render_index("Eine Welt-Aktion laeuft bereits. Bitte kurz warten.", tab="worlds")
+                return
+            operation_locked = True
+            options = load_options()
+            if action == "scan":
+                result = manager.reconcile_options(options, DATA_DIR)
+                health = manager.list_world_health(result["options"], DATA_DIR, include_size=True)
+                by_id = {item.get("id"): item for item in health}
+                for entry in result["options"].get("worlds") or []:
+                    current = by_id.get(entry.get("id")) or {}
+                    entry["size_bytes"] = int(current.get("size_bytes") or 0)
+                    entry["size_mb"] = float(current.get("size_mb") or 0)
+                    entry["last_health_scan"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                write_options(result["options"])
+                self.render_index(f"Welten gescannt: {result.get('world_count', 0)} Welt(en) registriert.", tab="worlds")
+                return
+            if action == "create":
+                display_name = str(form.get("display_name") or "").strip()
+                folder = str(form.get("folder") or display_name).strip()
+                owner = str(form.get("owner") or "").strip()
+                activate = "activate" in form
+                manager.create_world(options, DATA_DIR, folder, display_name, owner)
+                write_options(manager.reconcile_options(options, DATA_DIR)["options"])
+                if activate:
+                    clear_autorefresh_disabled()
+                    write_control_state("starting")
+                    write_pending_slot(manager.slugify(folder))
+                    activation_reservation = manager.reserve_activation(manager.slugify(folder))
+                    manager.release_operation_lock(DATA_DIR)
+                    operation_locked = False
+                    enqueue_command("world.activate", slot=manager.slugify(folder))
+                    self.render_index("Welt wurde registriert und Aktivierung wurde angefordert.", tab="worlds")
+                else:
+                    self.render_index("Welt wurde registriert.", tab="worlds")
+                return
+            safe_world = str(unquote(world or form.get("world") or "")).strip()
+            if not safe_world:
+                self.render_index("Keine Welt ausgewaehlt.", tab="worlds")
+                return
+            if action == "activate":
+                clear_autorefresh_disabled()
+                write_control_state("starting")
+                write_pending_slot(safe_world)
+                activation_reservation = manager.reserve_activation(safe_world)
+                manager.release_operation_lock(DATA_DIR)
+                operation_locked = False
+                enqueue_command("world.activate", slot=safe_world)
+                self.render_index("Weltwechsel wurde angefordert.", tab="worlds")
+            elif action == "archive":
+                manager.set_archived(options, DATA_DIR, safe_world, True)
+                write_options(manager.reconcile_options(options, DATA_DIR)["options"])
+                self.render_index("Welt wurde archiviert.", tab="worlds")
+            elif action == "unarchive":
+                manager.set_archived(options, DATA_DIR, safe_world, False)
+                write_options(manager.reconcile_options(options, DATA_DIR)["options"])
+                self.render_index("Welt wurde reaktiviert.", tab="worlds")
+            elif action == "delete":
+                manager.delete_to_trash(options, DATA_DIR, safe_world)
+                write_options(manager.reconcile_options(options, DATA_DIR)["options"])
+                self.render_index("Welt wurde in den Papierkorb verschoben.", tab="worlds")
+            elif action == "backup":
+                entry = manager.find_world(options, DATA_DIR, safe_world)
+                enqueue_command("backup_now", slot=str((entry or {}).get("folder") or safe_world))
+                self.render_index("Weltbackup wurde angefordert.", tab="worlds")
+            elif action == "export":
+                result = manager.export_world(options, DATA_DIR, safe_world, rcon=rcon_command)
+                self.render_index(f"Welt wurde exportiert: {html.escape(result.get('path', ''))}", tab="worlds")
+            else:
+                self.render_index("Unbekannte Welt-Aktion.", tab="worlds")
+        except Exception as exc:
+            self.render_index(f"Welt-Aktion fehlgeschlagen: {exc}", tab="worlds")
+        finally:
+            try:
+                if activation_reservation is not None:
+                    activation_reservation.unlink()
+            finally:
+                if operation_locked:
+                    manager.release_operation_lock(DATA_DIR)
+
+    def jar_action(self, action, name=""):
+        if not self.require_jar_admin():
             return
         form = parse_urlencoded_form(self)
         if form is None:
@@ -3218,14 +4857,34 @@ class PluginBrowser(BaseHTTPRequestHandler):
         else:
             self.render_index("Unbekannte Bedrock-Aktion.", tab="dashboard")
 
+    def request_world_activation(self, slot):
+        manager = load_world_manager_module()
+        reservation = None
+        try:
+            if not manager.acquire_operation_lock(DATA_DIR):
+                raise RuntimeError("Eine Welt-Aktion laeuft bereits. Bitte kurz warten.")
+            try:
+                reservation = manager.reserve_activation(slot)
+                write_pending_slot(slot)
+            finally:
+                manager.release_operation_lock(DATA_DIR)
+            enqueue_command("world.activate", slot=slot)
+            return True
+        except Exception as exc:
+            self.render_index(f"Welt-Aktion fehlgeschlagen: {exc}")
+            return False
+        finally:
+            if reservation is not None:
+                reservation.unlink()
+
     def handle_command(self, action, slot=""):
         if action == "start":
             clear_autorefresh_disabled()
             write_control_state("starting")
-            slot = slot.strip().upper()
-            if slot in VALID_WORLD_SLOTS:
-                write_pending_slot(slot)
-                enqueue_command("world_slot", slot=slot)
+            slot = slot.strip()
+            if slot:
+                if not self.request_world_activation(slot):
+                    return
             else:
                 enqueue_command("start")
             self.redirect_home()
@@ -3238,16 +4897,16 @@ class PluginBrowser(BaseHTTPRequestHandler):
             write_control_state("starting")
             enqueue_command("restart")
             self.redirect_home()
-        elif action == "world_slot":
-            slot = slot.strip().upper()
-            if slot in VALID_WORLD_SLOTS:
+        elif action in {"world", "world_slot"}:
+            slot = slot.strip()
+            if slot:
                 clear_autorefresh_disabled()
                 write_control_state("starting")
-                write_pending_slot(slot)
-                enqueue_command("world_slot", slot=slot)
+                if not self.request_world_activation(slot):
+                    return
                 self.redirect_home()
             else:
-                self.render_index("Ungueltiger Welt-Slot.")
+                self.render_index("Ungueltige Welt.")
         else:
             self.render_index("Unbekannter Befehl.")
 
@@ -3260,23 +4919,35 @@ class PluginBrowser(BaseHTTPRequestHandler):
             if not self.is_admin(options):
                 self.render_index("Konfiguration ist nur im Adminmodus verfuegbar.")
                 return
-            updates = coerce_config_updates(form)
-            options.update(updates)
-            write_options(options)
+            return_tab = str(form.get("return_tab") or "").strip().lower()
+            if return_tab not in {"dashboard", "players", "rights", "challenges", "security", "alerts", "kickconfig", "systemmessages", "backup", "worlds", "plugins", "mods", "admin"}:
+                return_tab = "admin"
+            updates = coerce_config_updates(form, options)
+            if updates:
+                options.update(updates)
+                if return_tab == "admin":
+                    result = write_options(options, raise_on_error=False)
+                    if not result["saved"]:
+                        self.render_index(admin_save_message(result), tab="admin")
+                        return
+                else:
+                    write_options(options)
             new_password = updates.get("ingress_admin_password", "")
             cookie_header = set_cookie_header(make_admin_cookie(new_password)) if new_password else ""
-            return_tab = str(form.get("return_tab") or "").strip().lower()
-            if return_tab not in {"dashboard", "players", "security", "systemmessages", "backup", "plugins", "mods", "admin"}:
-                return_tab = "admin"
+            message = "Konfiguration gespeichert. Aenderungen wirken beim naechsten Serverstart oder Neustart." if updates else "Keine Änderungen zu speichern."
+            if return_tab == "admin":
+                message = admin_save_message(result) if updates else "Speichern: Keine Änderungen zu speichern. Supervisor: nicht übernommen – keine Änderungen zu übertragen."
             self.render_index(
-                "Konfiguration gespeichert. Aenderungen wirken beim naechsten Serverstart oder Neustart.",
+                message,
                 cookie_header=cookie_header,
                 tab=return_tab,
             )
         except Exception as exc:
-            self.render_index(f"Konfiguration konnte nicht gespeichert werden: {exc}")
+            self.render_index(f"Konfiguration konnte nicht gespeichert werden: {exc}", tab="admin")
 
     def upload(self, folder):
+        if not self.require_jar_admin():
+            return
         folder = folder_key(folder)
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > MAX_UPLOAD_BYTES:
@@ -3301,6 +4972,8 @@ class PluginBrowser(BaseHTTPRequestHandler):
         self.render_index("Upload abgeschlossen." if uploaded else "Keine gueltige .jar-Datei gefunden.", folder=folder, tab=folder)
 
     def delete(self, folder, name):
+        if not self.require_jar_admin():
+            return
         folder = folder_key(folder)
         path = plugin_path(folder, unquote(name))
         if path and path.is_file():

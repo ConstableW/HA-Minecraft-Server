@@ -1,0 +1,68 @@
+<!doctype html><html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1500x820">
+<!-- HASEC-Mockup „hassos-admin-gruppiert“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+<meta charset="utf-8"><style>
+body{margin:0;font:12px system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;height:820px}
+.side{width:104px;background:var(--surface);border-right:1px solid var(--border);padding:8px 0;flex:none}
+.side div{padding:7px 12px;color:var(--muted);font-size:11px}.side .h{color:var(--fg);font-size:13px;padding-bottom:12px}
+.main{flex:1;padding:12px 16px}
+h1{font-size:15px;margin:0 0 8px}h2{font-size:13px;margin:0 0 8px}
+.tabs span{display:inline-block;padding:4px 9px;margin:0 4px 6px 0;background:var(--surface);border:1px solid var(--border);border-radius:4px;font-size:11px}
+.tabs .on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.wrap{display:flex;gap:14px;margin-top:8px}
+.nav{width:210px;flex:none}
+.nav .g{color:var(--muted);font-size:10px;text-transform:uppercase;margin:12px 0 4px}
+.nav div.i{padding:6px 10px;border-radius:4px;border:1px solid transparent}
+.nav .sel{background:var(--surface);border-color:var(--accent);color:var(--accent)}
+.nav .dot{float:right;color:var(--warn)}
+.panel{flex:1;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-top:1px solid var(--border)}
+.row:first-of-type{border-top:0}
+.mu{color:var(--muted);font-size:11px}
+.in{background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 8px;min-width:120px;display:inline-block}
+.on2{color:var(--ok)}.new{outline:2px dashed var(--accent);outline-offset:2px}
+button{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:4px 10px;font-size:11px}
+.bar{position:sticky;margin-top:12px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);display:flex;justify-content:space-between;align-items:center}
+.note{font-size:11px;color:var(--muted)}
+</style></head><body>
+<div class="side"><div class="h">Home Assistant</div><div>Übersicht</div><div>3D Druck</div><div>Energie</div><div>Kalender</div><div>Minecraft Server</div><div>Netdata</div></div>
+<div class="main">
+<div class="note" style="margin-bottom:6px">Soll-Entwurf. Vorhanden: alle Optionen des Reiters Admin. Gestrichelt = neu: Untergruppen links, nur eine Gruppe sichtbar, Änderungsmarker, gemeinsame Speicherleiste.</div>
+<h1>Minecraft Server</h1>
+<div class="tabs"><span>Dashboard</span><span>Spieler</span><span>Spieler &amp; Rechte</span><span>Challenges</span><span>Security</span><span>Alerts</span><span>Kickconfig</span><span>Systemmessages</span><span>Backup</span><span>Welten</span><span>Plugins</span><span>Mods</span><span class="on">Admin</span></div>
+<div class="wrap">
+<div class="nav new">
+<div class="g">Server</div>
+<div class="i">Grunddaten <span class="mu">Name, Owner, MOTD</span></div>
+<div class="i">Spiel <span class="mu">Modus, Schwierigkeit, Spieler</span></div>
+<div class="i sel">Software &amp; Speicher <span class="dot">● 1</span></div>
+<div class="i">Autostart &amp; Autopause</div>
+<div class="g">Netzwerk</div>
+<div class="i">Bedrock / Geyser</div>
+<div class="i">Playit-Tunnel</div>
+<div class="i">MQTT</div>
+<div class="i">RCON</div>
+<div class="g">Sicherheit</div>
+<div class="i">Anti-Xray</div>
+<div class="i">Grim</div>
+<div class="i">X-Ray-Verdacht</div>
+<div class="i">Alarm-Ziele (RCON)</div>
+<div class="g">Daten</div>
+<div class="i">Backup-Auslöser</div>
+<div class="i">Backup-Aufbewahrung</div>
+<div class="g">Zugang</div>
+<div class="i">Admin-Passwort &amp; Nutzer</div>
+<div class="i">Plugins &amp; Browser</div>
+</div>
+<div class="panel">
+<h2>Software &amp; Speicher</h2>
+<div class="row"><div>Servertyp<div class="mu">PAPER, PURPUR oder VANILLA</div></div><span class="in">PAPER</span></div>
+<div class="row"><div>Minecraft-Version<div class="mu">LATEST = jeweils neueste</div></div><span class="in new">1.21.4</span></div>
+<div class="row"><div>Speicher anfangs<div class="mu">z. B. 1G</div></div><span class="in">1G</span></div>
+<div class="row"><div>Speicher maximal</div><span class="in">4G</span></div>
+<div class="row"><div>Wirkt erst nach Neustart</div><span class="mu">Server-Neustart nötig bei Typ, Version, Speicher</span></div>
+</div></div>
+<div class="bar new"><span class="note">1 ungespeicherte Änderung in „Software &amp; Speicher“. Weitere Gruppen unverändert.</span><span><button>Verwerfen</button> <button>Änderungen anzeigen</button> <button style="background:var(--accent);color:#fff">Speichern</button></span></div>
+</div></body></html>

@@ -32,6 +32,8 @@ RUN sed -i 's/\r$//' \
       /usr/local/lib/ha-minecraft/security.py \
       /usr/local/lib/ha-minecraft/options_config.py \
       /usr/local/lib/ha-minecraft/player_model.py \
+      /usr/local/lib/ha-minecraft/challenge_machine.py \
+      /usr/local/lib/ha-minecraft/challenge_bridge.py \
       /usr/local/lib/ha-minecraft/mqtt_discovery.py \
       /usr/local/lib/ha-minecraft/plugin_browser.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_addon_config_sensor.py \
@@ -44,6 +46,8 @@ RUN sed -i 's/\r$//' \
       /usr/local/lib/ha-minecraft/security.py \
       /usr/local/lib/ha-minecraft/options_config.py \
       /usr/local/lib/ha-minecraft/player_model.py \
+      /usr/local/lib/ha-minecraft/challenge_machine.py \
+      /usr/local/lib/ha-minecraft/challenge_bridge.py \
       /usr/local/lib/ha-minecraft/mqtt_discovery.py \
       /usr/local/lib/ha-minecraft/plugin_browser.py \
       /usr/local/share/ha-minecraft/home-assistant/minecraft_addon_config_sensor.py \

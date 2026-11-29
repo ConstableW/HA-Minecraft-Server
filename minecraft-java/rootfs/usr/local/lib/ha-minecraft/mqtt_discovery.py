@@ -11,7 +11,6 @@ from pathlib import Path
 
 SENSOR_MODULE = Path(os.environ.get("MINECRAFT_SENSOR_MODULE", "/usr/local/share/ha-minecraft/home-assistant/minecraft_server_sensor.py"))
 COMMAND_DIR = Path(os.environ.get("MINECRAFT_COMMAND_DIR", "/tmp/ha-minecraft-commands"))
-VALID_WORLD_SLOTS = {"CUSTOM", "WORLD_1", "WORLD_2", "WORLD_3"}
 MQTT_CONNACK_CODES = {
     1: "unacceptable protocol version",
     2: "identifier rejected",
@@ -131,41 +130,25 @@ def read_exact(sock, length):
     return bytes(data)
 
 
-def resolve_slot_value(config, slot, suffix, fallback_key=""):
-    if slot == "WORLD_1":
-        value = config.get(f"world_1_{suffix}") or ""
-    elif slot == "WORLD_2":
-        value = config.get(f"world_2_{suffix}") or ""
-    elif slot == "WORLD_3":
-        value = config.get(f"world_3_{suffix}") or ""
-    else:
-        value = ""
-    if value:
-        return value
-    return config.get(fallback_key, "") if fallback_key else ""
-
-
 def state_payload(module):
     config_path, config = module.first_config()
-    active_slot = str(config.get("world_slot") or "CUSTOM")
-    active_world = module.resolve_active_world(config)
-    active_server_name = resolve_slot_value(config, active_slot, "server_name", "server_name")
-    active_owner = resolve_slot_value(config, active_slot, "owner", "server_owner")
+    resolved_world = module.world_manager.resolve(config, module.DATA_DIR) if getattr(module, "world_manager", None) else {}
+    active_world_id = str(resolved_world.get("id") or config.get("active_world") or resolved_world.get("folder") or "world")
+    active_world = resolved_world.get("folder") or module.resolve_active_world(config)
+    active_server_name = resolved_world.get("display_name") or config.get("server_name", "")
+    active_owner = resolved_world.get("owner") or config.get("server_owner", "")
+    worlds_dynamic = module.world_manager.list_world_health(config, module.DATA_DIR) if getattr(module, "world_manager", None) else []
     data = {
         "online": False,
-        "active_slot": active_slot,
+        "players_online": None,
+        "players_java": None,
+        "players_bedrock": None,
+        "active_slot": active_world_id,
+        "active_world_id": active_world_id,
         "active_world": active_world,
         "active_server_name": active_server_name,
         "active_owner": active_owner,
-        "world_1_name": config.get("world_1_name", ""),
-        "world_1_server_name": config.get("world_1_server_name", ""),
-        "world_1_owner": config.get("world_1_owner", ""),
-        "world_2_name": config.get("world_2_name", ""),
-        "world_2_server_name": config.get("world_2_server_name", ""),
-        "world_2_owner": config.get("world_2_owner", ""),
-        "world_3_name": config.get("world_3_name", ""),
-        "world_3_server_name": config.get("world_3_server_name", ""),
-        "world_3_owner": config.get("world_3_owner", ""),
+        "worlds_dynamic": worlds_dynamic,
         "world_exists": (module.DATA_DIR / active_world / "level.dat").is_file(),
         "worlds": ", ".join(module.list_worlds()),
         "world_count": len(module.list_worlds()),
@@ -184,7 +167,7 @@ def state_payload(module):
     if hasattr(module, "read_bedrock_status"):
         data.update(module.read_bedrock_status(config))
     if data.get("online") and getattr(module, "player_model", None):
-        data.update(module.player_model.load_players(module.DATA_DIR, config, data.get("player_sample", "")))
+        data.update(module.player_model.load_players(module.DATA_DIR, config, data.get("player_sample", ""), data.get("players_online")))
     return data
 
 
@@ -197,7 +180,7 @@ def device():
     }
 
 
-def discovery_entities(discovery_prefix, topic_prefix):
+def discovery_entities(discovery_prefix, topic_prefix, module=None):
     state_topic = f"{topic_prefix}/state"
     availability_topic = f"{topic_prefix}/availability"
     base = {
@@ -212,20 +195,11 @@ def discovery_entities(discovery_prefix, topic_prefix):
         ("sensor", "players_max", "Minecraft Players Max", "{{ value_json.players_max | default(0) }}", "mdi:account-multiple-plus", "players"),
         ("sensor", "latency", "Minecraft Latency", "{{ value_json.latency_ms | default(0) }}", "mdi:speedometer", "ms"),
         ("sensor", "server_version", "Minecraft Server Version", "{{ value_json.minecraft_version | default(value_json.configured_version, true) }}", "mdi:tag", None),
-        ("sensor", "active_slot", "Minecraft Active Slot", "{{ value_json.active_slot | default('CUSTOM') }}", "mdi:map-marker", None),
+        ("sensor", "active_world_id", "Minecraft Active World ID", "{{ value_json.active_world_id | default(value_json.active_slot, true) }}", "mdi:map-marker", None),
         ("sensor", "active_world", "Minecraft Active World", "{{ value_json.active_world | default('unknown') }}", "mdi:earth", None),
         ("sensor", "active_server_name", "Minecraft Active Server Name", "{{ value_json.active_server_name | default('unknown') }}", "mdi:server", None),
         ("sensor", "active_owner", "Minecraft Active Owner", "{{ value_json.active_owner | default('unknown') }}", "mdi:account-key", None),
         ("sensor", "world_count", "Minecraft World Count", "{{ value_json.world_count | default(0) }}", "mdi:earth-box", None),
-        ("sensor", "world_1_name", "Minecraft WORLD_1 Name", "{{ value_json.world_1_name | default('not set') }}", "mdi:cube-outline", None),
-        ("sensor", "world_1_server_name", "Minecraft WORLD_1 Server Name", "{{ value_json.world_1_server_name | default('not set') }}", "mdi:server", None),
-        ("sensor", "world_1_owner", "Minecraft WORLD_1 Owner", "{{ value_json.world_1_owner | default('not set') }}", "mdi:account-key", None),
-        ("sensor", "world_2_name", "Minecraft WORLD_2 Name", "{{ value_json.world_2_name | default('not set') }}", "mdi:cube-outline", None),
-        ("sensor", "world_2_server_name", "Minecraft WORLD_2 Server Name", "{{ value_json.world_2_server_name | default('not set') }}", "mdi:server", None),
-        ("sensor", "world_2_owner", "Minecraft WORLD_2 Owner", "{{ value_json.world_2_owner | default('not set') }}", "mdi:account-key", None),
-        ("sensor", "world_3_name", "Minecraft WORLD_3 Name", "{{ value_json.world_3_name | default('not set') }}", "mdi:cube-outline", None),
-        ("sensor", "world_3_server_name", "Minecraft WORLD_3 Server Name", "{{ value_json.world_3_server_name | default('not set') }}", "mdi:server", None),
-        ("sensor", "world_3_owner", "Minecraft WORLD_3 Owner", "{{ value_json.world_3_owner | default('not set') }}", "mdi:account-key", None),
         ("sensor", "plugin_count", "Minecraft Plugin Count", "{{ value_json.plugin_count | default(0) }}", "mdi:puzzle", None),
         ("sensor", "backup_count", "Minecraft Backup Count", "{{ value_json.backup_count | default(0) }}", "mdi:backup-restore", None),
         ("sensor", "backup_total", "Minecraft Backup Total", "{{ value_json.backup_total_mb | default(0) }}", "mdi:database", "MB"),
@@ -243,6 +217,13 @@ def discovery_entities(discovery_prefix, topic_prefix):
                 "icon": icon,
             }
         )
+        if key in {"players_online", "players_java", "players_bedrock"}:
+            payload.pop("availability_topic")
+            payload["availability_mode"] = "all"
+            payload["availability"] = [
+                {"topic": availability_topic},
+                {"topic": state_topic, "value_template": "{{ 'online' if value_json." + key + " is defined and value_json." + key + " is not none else 'offline' }}"},
+            ]
         if unit:
             payload["unit_of_measurement"] = unit
         yield f"{discovery_prefix}/{platform}/minecraft_java/{key}/config", payload
@@ -275,19 +256,29 @@ def discovery_entities(discovery_prefix, topic_prefix):
     )
     yield f"{discovery_prefix}/binary_sensor/minecraft_java/world_exists/config", world_payload
 
+    world_options = ["world"]
+    if module is not None and getattr(module, "world_manager", None):
+        try:
+            _config_path, config = module.first_config()
+            dynamic = module.world_manager.list_world_health(config, module.DATA_DIR)
+            world_options = [str(item.get("id") or item.get("folder")) for item in dynamic if item.get("id") and not item.get("archived") and item.get("status") != "Missing"]
+            resolved = module.world_manager.resolve(config, module.DATA_DIR)
+            world_options = world_options or [str(resolved.get("id") or resolved.get("folder") or config.get("active_world") or "world")]
+        except Exception:
+            pass
     select_payload = dict(base)
     select_payload.update(
         {
-            "name": "Minecraft World Slot",
-            "unique_id": "minecraft_java_world_slot",
-            "object_id": "minecraft_world_slot",
-            "command_topic": f"{topic_prefix}/command/world_slot",
-            "value_template": "{{ value_json.active_slot | default('CUSTOM') }}",
-            "options": ["CUSTOM", "WORLD_1", "WORLD_2", "WORLD_3"],
+            "name": "Minecraft World",
+            "unique_id": "minecraft_java_world",
+            "object_id": "minecraft_world",
+            "command_topic": f"{topic_prefix}/command/world",
+            "value_template": "{{ value_json.active_world_id | default(value_json.active_slot, true) }}",
+            "options": world_options,
             "icon": "mdi:swap-horizontal",
         }
     )
-    yield f"{discovery_prefix}/select/minecraft_java/world_slot/config", select_payload
+    yield f"{discovery_prefix}/select/minecraft_java/world/config", select_payload
 
     buttons = [
         ("start", "Minecraft Start", "mdi:play"),
@@ -313,7 +304,7 @@ def publish_all(args, module):
     client = MqttClient(args.host, args.port, args.username, args.password, args.client_id)
     client.connect()
     try:
-        for topic, payload in discovery_entities(args.discovery_prefix, args.topic_prefix):
+        for topic, payload in discovery_entities(args.discovery_prefix, args.topic_prefix, module):
             client.publish(topic, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), retain=True)
         client.publish(f"{args.topic_prefix}/availability", "online", retain=True)
         state = state_payload(module)
@@ -322,9 +313,9 @@ def publish_all(args, module):
             json.dumps(state, ensure_ascii=False, separators=(",", ":")),
             retain=True,
         )
-        client.publish(f"{args.topic_prefix}/players/online", str(state.get("players_online", 0)), retain=True)
-        client.publish(f"{args.topic_prefix}/players/java", str(state.get("players_java", 0)), retain=True)
-        client.publish(f"{args.topic_prefix}/players/bedrock", str(state.get("players_bedrock", 0)), retain=True)
+        client.publish(f"{args.topic_prefix}/players/online", (str(state["players_online"]) if state.get("players_online") is not None else "unknown"), retain=True)
+        client.publish(f"{args.topic_prefix}/players/java", (str(state["players_java"]) if state.get("players_java") is not None else "unknown"), retain=True)
+        client.publish(f"{args.topic_prefix}/players/bedrock", (str(state["players_bedrock"]) if state.get("players_bedrock") is not None else "unknown"), retain=True)
         client.publish(f"{args.topic_prefix}/players/list", json.dumps(state.get("players", []), ensure_ascii=False, separators=(",", ":")), retain=True)
     finally:
         client.close()
@@ -341,12 +332,12 @@ def enqueue_command(action, **payload):
     print(f"[mqtt] queued controller command {action}", flush=True)
 
 
-def write_world_slot_command(slot):
-    slot = slot.strip().upper()
-    if slot not in VALID_WORLD_SLOTS:
-        print(f"[mqtt] ignored invalid world_slot command: {slot}", flush=True)
+def write_world_command(world):
+    value = world.strip()
+    if not value:
+        print("[mqtt] ignored empty world command", flush=True)
         return
-    enqueue_command("world_slot", slot=slot)
+    enqueue_command("world.activate", slot=value)
 
 
 def write_server_command(action):
@@ -390,8 +381,8 @@ def command_listener(args):
                 if retained:
                     print(f"[mqtt] ignored retained command on {publish_topic}", flush=True)
                     continue
-                if publish_topic == f"{args.topic_prefix}/command/world_slot" and payload:
-                    write_world_slot_command(payload)
+                if publish_topic in {f"{args.topic_prefix}/command/world_slot", f"{args.topic_prefix}/command/world"} and payload:
+                    write_world_command(payload)
                 elif publish_topic == f"{args.topic_prefix}/command/start" and payload:
                     write_server_command("start")
                 elif publish_topic == f"{args.topic_prefix}/command/stop" and payload:

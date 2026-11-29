@@ -1,0 +1,21 @@
+<html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x700">
+<!-- HASEC-Mockup „anticheat-kontext“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+</head><body style="margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif">
+<div style="padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px">Soll: Reiter „Alerts“ zeigt je Verstoß, warum gekickt oder nicht gekickt wurde (Kontext). Vorhanden: Alert-Liste. Gestrichelt = neu.</div>
+<div style="display:flex;gap:6px;padding:10px 16px;border-bottom:1px solid var(--border);font-size:13px;flex-wrap:wrap"><span style="color:var(--muted)">Security</span><b style="border-bottom:2px solid var(--accent);padding-bottom:4px">Alerts</b><span style="color:var(--muted)">Kickconfig</span></div>
+<table style="width:calc(100% - 32px);margin:16px;border-collapse:collapse;font-size:13px">
+<tr style="color:var(--muted);text-align:left"><th style="padding:6px;border-bottom:1px solid var(--border)">Zeit</th><th style="border-bottom:1px solid var(--border)">Spieler</th><th style="border-bottom:1px solid var(--border)">Check</th><th style="border-bottom:1px solid var(--border)">VL</th><th style="border-bottom:1px solid var(--border);color:var(--accent)">Kontext (neu)</th><th style="border-bottom:1px solid var(--border);color:var(--accent)">Entscheidung (neu)</th></tr>
+<tr><td style="padding:6px">21:14</td><td>Steve</td><td>Reach</td><td>12</td><td>Java, TPS 19.8, kein Backup</td><td style="color:var(--err)">Gekickt (Schwelle erreicht)</td></tr>
+<tr><td style="padding:6px">21:10</td><td>.Alex (Bedrock)</td><td>Speed</td><td>9</td><td>Bedrock über Geyser</td><td style="color:var(--ok)">Kein Kick (Bedrock-Ausnahme)</td></tr>
+<tr><td style="padding:6px">21:03</td><td>Mia</td><td>Fly</td><td>15</td><td>TPS 11.2 (Lag)</td><td style="color:var(--warn)">Zurückgestellt (Lag)</td></tr>
+<tr><td style="padding:6px">20:58</td><td>Admin1</td><td>Fly</td><td>20</td><td>Bypass-Recht</td><td style="color:var(--ok)">Kein Kick (Bypass)</td></tr>
+<tr><td style="padding:6px">20:41</td><td>Tom</td><td>Xray-Muster</td><td>–</td><td>Statistik</td><td style="color:var(--muted)">Nur Hinweis, nie Sanktion</td></tr>
+<tr><td style="padding:6px">20:30</td><td>Lea</td><td>Reach</td><td>11</td><td>Backup läuft</td><td style="color:var(--warn)">Zurückgestellt (Backup)</td></tr>
+</table>
+<div style="margin:16px;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)"><div style="display:flex;justify-content:space-between"><b>Kontext-Regeln</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<div style="margin-top:8px;display:flex;gap:24px;flex-wrap:wrap;font-size:13px"><label>☑ Bedrock-Spieler schonen</label><label>☑ Bei Lag (TPS unter 15) zurückstellen</label><label>☑ Bypass-Rechte beachten</label><label>☑ Während Welt-Wechsel und Backup zurückstellen</label></div>
+<div style="margin-top:8px;color:var(--muted);font-size:12px">Es wird nur gekickt, nie gebannt. Zurückgestellte Verstöße bleiben im Protokoll sichtbar.</div></div>
+</body></html>

@@ -1,5 +1,113 @@
 # Changelog
 
+## 0.7.16
+
+- Disable TAB's belowname objective to avoid rendering unresolved PlaceholderAPI text under player names.
+- Render Challenge titles through Minecraft's native `below_name` scoreboard objective with per-player `numberformat fixed` text, while still cleaning old LuckPerms prefix/suffix/title leftovers.
+
+## 0.7.15
+
+- Store Challenge titles in a dedicated LuckPerms `challenge_title` meta key instead of the normal prefix/suffix stack, preventing TAB from rendering the title beside the player name.
+- Clear user-level LuckPerms prefix and suffix title leftovers when re-applying a visible Challenge title.
+- Include PlaceholderAPI in the managed Paper/Purpur plugin list and install/reload the LuckPerms expansion after server start so TAB can render `%luckperms_meta_challenge_title%` in belowname.
+
+## 0.7.14
+
+- Always include TAB in the managed Paper/Purpur plugin list so Challenge title rendering can rely on the current compatible TAB release.
+- Configure TAB's belowname objective to use the LuckPerms suffix as the visible Challenge title line below the normal player nametag.
+- Stop writing Challenge titles as vanilla scoreboard nametag prefixes/suffixes; title updates now clean up the old scoreboard team and clear TAB tag prefix/suffix overrides for the player.
+
+## 0.7.13
+
+- Apply visible Challenge titles as LuckPerms meta prefixes and vanilla scoreboard team prefixes so nametags show the title before the player name; keep suffix commands as compatibility fallback.
+
+## 0.7.12
+
+- Apply Challenge titles visibly in-game using LuckPerms meta suffixes and vanilla scoreboard team suffixes, instead of only storing the profile title internally.
+- Add a `Sichtbarer Titel` field to player profile editing; saving it immediately applies the visible title commands through RCON.
+
+## 0.7.11
+
+- Resume progress polling for manually ended active Challenges when a previously completed profile becomes incomplete again after objective edits, such as increasing a walking target.
+
+## 0.7.10
+
+- Disable Ingress auto-refresh on the `Challenges` tab so active server start/stop/pending states cannot wipe partially edited Challenge Builder forms.
+
+## 0.7.9
+
+- Trigger Challenge win side effects for stats/engine completions as well as Ingress completions: server announcement, `challenge_winner`, temporary `challenge_fly` and title summary data.
+- De-duplicate completed Challenges in the `Vergangen` table when a Challenge exists both in the live completed list and immutable history snapshot.
+- Add completion summary and LuckPerms command generation helpers for controller-side reward execution.
+
+## 0.7.8
+
+- Respect manual Challenge endings: `first_completion` winner logic now only auto-completes when the Challenge end mode is explicitly `first_completion`; manual endings keep the Challenge active until an admin closes it.
+- Disable LuckPerms `log-notify` in the managed config path to stop `[LP]` permission-change chat notifications for ops/privileged players.
+
+## 0.7.7
+
+- Auto-complete `first_completion` Challenges as soon as the first participant completes all objectives, including completions detected by the stats poller.
+- Use the Challenge name as a rotating title fallback when no explicit title reward was configured.
+- Repair missing titles for already completed Challenges with a unique stored winner when the Challenge overview is loaded.
+- Preserve runtime metadata such as start time and winner fields when active Challenges are edited.
+
+## 0.7.6
+
+- Add live Challenge progress polling from vanilla Minecraft stats for distance travelled, collected items, mob kills, block breaks, block placement, crafting, play time and custom stat objectives.
+- Store per-player/objective stat baselines so active challenges count deltas after activation instead of lifetime Minecraft totals.
+
+## 0.7.5
+
+- Add group assignment controls to the command registry table so detected command permissions can be granted to one or more LuckPerms groups directly from Ingress.
+- Add live active-challenge controls for edit, deactivate and delete; active edits synchronize running progress objective definitions without requiring a server restart.
+- Add a lightweight `/challenge`/`/challange` log responder that answers players in-game with the current active challenge and their progress through RCON `tellraw`.
+
+## 0.7.4
+
+- Always include LuckPerms in the managed plugin list for Paper/Purpur servers so missing installs are fetched with the current Minecraft/plugin resolver path.
+- Prepare LuckPerms YAML storage for fresh installs and add an audited Ingress action to switch an existing LuckPerms config to YAML storage when group details are not readable.
+- Extend the Challenge Builder so admins can add and save any number of objective rows instead of only one MVP objective.
+
+## 0.7.3
+
+- Add a central `Spieler & Rechte` Ingress tab backed by a shared permissions service for profiles, LuckPerms groups, commands, effective permissions and audit.
+- Read LuckPerms YAML-storage groups, members, temporary members, inheritance nodes, prefixes, suffixes, weights and permissions without creating a competing permission engine.
+- Add controlled LuckPerms/RCON actions for group creation, profile group sync across linked Java/Bedrock accounts, group permission changes, challenge group setup and audited sync status.
+- Add critical-permission validation for dangerous nodes such as `*`, `luckperms.*`, `minecraft.command.op`, `minecraft.command.stop` and `bukkit.command.*`.
+- Wire challenge completion to managed `challenge_winner` and temporary seven-day `challenge_fly` profile groups when a unique winner exists.
+- Add command registry detection from plugin `plugin.yml` files, showing command aliases, plugin, description, syntax and detected permission nodes.
+
+## 0.7.2
+
+- Add a persistent Challenge Machine MVP with linked Java/Bedrock player profiles, challenge definitions, validation, active/planned/completed lifecycle, progress event deduplication, immutable history snapshots and rotating challenge titles.
+- Add an Ingress `Challenges` tab with active, planned, past and settings sections plus a typed visual builder for the first objective/reward/title workflow.
+- Extend the player view with persistent Spielerprofile, account linking/unlinking and profile metadata such as tags, birthday, challenge settings and current challenge title.
+- Keep Security and raw account data account-based while challenge progress is stored on the shared logical profile.
+- Prepare optional external/MQTT-style progress events without requiring MQTT for normal Challenge Machine operation.
+
+## 0.7.1
+
+- Integrate Grim violation events into the Security Center as scored player evidence with raw VL, details, confidence and last-event tracking.
+- Add Grim check combination learning with persistent deny-by-default Kickconfig rules; new combinations are never enabled for autokick automatically.
+- Add a dedicated Ingress `Kickconfig` tab for global autokick settings, per-combination rules, RCON alert targets, cooldowns and combination/stat reset actions.
+- Add a dedicated Ingress `Alerts` tab and extend the player view with separated current/max Security, Xray and Grim scores plus last Security, Grim, Xray and combination decisions.
+- Add configurable Security RCON alert targets for all players, online ops from `ops.json`, named players or off.
+- Parse modern Grim log formats such as `Grim > ... (xN)` and mojibake separator variants, preserving details such as `offset`, `gl`, `type`, `packets` and `claimed`.
+- Detect low-confidence movement false-positive context such as bubble-column/bubble-bounce-like `Simulation` offsets so the Security Center can review without treating raw Grim VL as proof.
+- Remove visible legacy world-slot fields from the add-on schema, Ingress, MQTT Discovery, Home Assistant package and dashboard while keeping migration and old command aliases.
+
+## 0.7.0
+
+- Add dynamic world management with `active_world` and a persistent `worlds:` list in `/media/minecraft-java/addon-options.yaml`.
+- Migrate existing `CUSTOM`/`WORLD_1`/`WORLD_2`/`WORLD_3` settings into dynamic worlds on controller start without moving, copying, or renaming world folders.
+- Add a shared world resolver used by runtime startup, sensors, Ingress, MQTT and Security/Xray so components no longer interpret legacy slots independently.
+- Add a responsive Ingress `Welten` tab with world health, active world overview, dynamic quick switch, scan, register, archive/reactivate, backup, export and trash actions.
+- Limit Xray stats polling to the active world's `stats` and `players/stats` directories only.
+- Publish a dynamic MQTT world selector while keeping the old `world_slot` command topic as a compatibility alias.
+- Avoid recursive world-size scans during normal Ingress, MQTT and sensor refreshes; world sizes are refreshed only through explicit world health/list scans.
+- Allow newly registered worlds without `level.dat` to be activated when `allow_create_worlds` is enabled, so Minecraft can create them on first start.
+
 ## 0.6.25
 
 - Add Dashboard Bedrock controls for enabling, disabling, and applying Bedrock support changes with a Minecraft restart.

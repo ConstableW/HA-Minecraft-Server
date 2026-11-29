@@ -1,0 +1,45 @@
+<!doctype html><html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x760">
+<!-- HASEC-Mockup „hassos-ui-konfiguration“ aus dem Architect-Gespräch „HASSOS UI und Plugin-Config: Potenzialanalyse“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+<meta charset="utf-8"><style>
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--fg);font-size:14px}
+.top{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:210px 1fr;gap:16px;padding:16px 20px}
+nav a{display:block;padding:7px 10px;border-radius:6px;color:var(--fg);text-decoration:none}
+nav a.on{background:var(--surface);font-weight:600;border-left:3px solid var(--accent)}
+.new{outline:2px dashed var(--accent);outline-offset:3px;position:relative;border-radius:6px}
+.new:after{content:"neu";position:absolute;top:-10px;right:6px;background:var(--accent);color:var(--bg);font-size:10px;padding:1px 6px;border-radius:8px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px}
+h1{font-size:22px;margin:0 0 8px}h2{font-size:16px;margin:0 0 10px}
+label{display:block;margin-bottom:10px}label span{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+input{padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);width:260px}
+input.bad{border-color:var(--err)}
+.ferr{color:var(--err);font-size:12px;margin-top:3px}
+.sum{border-left:4px solid var(--err);padding:8px 12px;background:var(--bg);margin-bottom:12px}
+.bar{position:sticky;bottom:0;display:flex;gap:8px;justify-content:flex-end;padding:10px;border-top:1px solid var(--border);background:var(--surface);border-radius:0 0 8px 8px}
+button{padding:6px 12px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)}
+.prim{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+.res div{padding:3px 0;font-size:13px}.ok{color:var(--ok)}.warn{color:var(--warn)}
+.meta{font-size:12px;color:var(--muted)}
+</style></head><body>
+<div class="top">Soll-Entwurf (Analyse B08, B09, B14–B16). Vorhanden: Bereiche Server, Bedrock, Security Center, „Plugins, MQTT und playit.gg“, Adminmodus, Button „Konfiguration speichern“. Gestrichelt = neu oder geändert.</div>
+<div class="grid">
+<nav class="new"><a class="on">Server</a><a>Bedrock</a><a>Security Center</a><a>Plugins, MQTT und playit.gg</a><a>Backup</a><a>Adminmodus</a></nav>
+<div>
+<h1>Konfiguration</h1>
+<div class="meta new" style="padding:3px 6px;display:inline-block;margin-bottom:10px">Gespeicherte Fassung von 08:12 · Automatisches Neuladen pausiert, solange du bearbeitest</div>
+<div class="sum new" tabindex="0"><b>2 Eingaben prüfen</b> – nichts wurde gespeichert, deine Werte bleiben erhalten.<br><a href="#">Max. Spieler</a> · <a href="#">Idle-Shutdown (Minuten)</a></div>
+<div class="card"><h2>Server</h2>
+<label><span>Servername</span><input value="HASSOS Survival"></label>
+<label><span>Max. Spieler</span><input class="bad" value="0"><div class="ferr new" style="display:inline-block;padding:2px 4px">Mindestens 1, höchstens 100.</div></label>
+<label><span>Idle-Shutdown (Minuten)</span><input class="bad" value="abc"><div class="ferr new" style="display:inline-block;padding:2px 4px">Bitte eine ganze Zahl von 1 bis 1440.</div></label>
+<div class="bar"><button class="new">Prüfen</button><button class="new">Änderungen anzeigen</button><button class="prim">Konfiguration speichern</button></div>
+</div>
+<div class="card new res"><h2>Nach dem Speichern</h2>
+<div class="ok">✓ Lokal gespeichert (addon-options.yaml)</div>
+<div class="warn">! Abgleich mit dem Home-Assistant-Supervisor fehlgeschlagen – <a href="#">erneut versuchen</a></div>
+<div class="warn">! Neustart nötig, damit Max. Spieler wirksam wird</div>
+</div>
+</div></div></body></html>

@@ -6,6 +6,9 @@ import subprocess
 from pathlib import Path
 
 
+_STATUS_COUNT_UNSET = object()
+
+
 SAFE_SERVER_NAME = re.compile(r"^[A-Za-z0-9_.]{1,32}$")
 
 
@@ -23,28 +26,29 @@ def safe_server_name(name):
 
 
 def parse_rcon_list(output):
-    if ":" not in str(output):
-        return []
-    names = str(output).split(":", 1)[1].strip()
-    if not names:
-        return []
-    return [name for name in (safe_server_name(part.strip()) for part in names.split(",")) if name]
+    match = re.fullmatch(r"There are (\d+) of a max of \d+ players online:\s*(.*)", str(output).strip())
+    if not match:
+        return None
+    names = [safe_server_name(part.strip()) for part in match[2].split(",") if part.strip()]
+    if not all(names) or len(names) != int(match[1]):
+        return None
+    return names
 
 
 def rcon_list(config, timeout=5):
     if not config.get("enable_rcon") or not config.get("rcon_password"):
-        return []
-    port = int(config.get("rcon_port") or 25575)
-    result = subprocess.run(
-        ["rcon-cli", "--host", "127.0.0.1", "--port", str(port), "--password", str(config.get("rcon_password")), "list"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+        return None
+    try:
+        port = int(config.get("rcon_port") or 25575)
+        result = subprocess.run(
+            ["rcon-cli", "--host", "127.0.0.1", "--port", str(port), "--password", str(config.get("rcon_password")), "list"],
+            check=False, capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
     if result.returncode != 0:
-        return []
-    return parse_rcon_list(result.stdout or result.stderr)
+        return None
+    return parse_rcon_list(result.stdout)
 
 
 def parse_sample(sample):
@@ -160,19 +164,35 @@ def build_player_model(server_names, bedrock_mappings):
     }
 
 
-def load_players(data_dir, config, status_players=None):
+def load_players(data_dir, config, status_players=None, status_count=_STATUS_COUNT_UNSET):
+    """Return player details for merging into a status payload.
+
+    Legacy callers omit status_count: without a complete RCON list, leave their
+    existing total untouched. Explicit None means the ping count is unknown.
+    """
     names = rcon_list(config)
-    if not names:
+    complete = names is not None
+    if names is None:
         names = parse_sample(status_players or "")
     mappings = bedrock_mappings_from_log(read_latest_log(data_dir))
-    return build_player_model(names, mappings)
+    payload = build_player_model(names, mappings)
+    if not complete:
+        if status_count is _STATUS_COUNT_UNSET:
+            payload.pop("players_online")
+            return payload
+        count = status_count if type(status_count) is int and status_count >= 0 else None
+        if count is None or count != payload["players_online"]:
+            payload["players_java"] = None
+            payload["players_bedrock"] = None
+        payload["players_online"] = count
+    return payload
 
 
 def main():
     payload = build_player_model(
-        [".Constable_W1949", "ConstableWatson", "FieryMonkey4174"],
+        [".BedrockSpieler", "Steve123", "Alex456"],
         bedrock_mappings_from_log(
-            "[Geyser-Spigot] Constable W1949 (logged in as: .Constable_W1949) has connected to the Java server\n"
+            "[Geyser-Spigot] BedrockSpieler (logged in as: .BedrockSpieler) has connected to the Java server\n"
         ),
     )
     print(json.dumps(payload, ensure_ascii=False))

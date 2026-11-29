@@ -12,7 +12,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck yamllint jq
+          sudo apt-get install -y shellcheck yamllint jq python3-yaml python3-jinja2
       - name: ShellCheck
         run: shellcheck minecraft-java/rootfs/usr/local/bin/ha-minecraft minecraft-java/rootfs/usr/local/lib/ha-minecraft/*.sh tests/*.sh
       - name: YAML lint

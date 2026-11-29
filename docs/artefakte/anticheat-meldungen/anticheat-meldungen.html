@@ -1,0 +1,19 @@
+<html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x640">
+<!-- HASEC-Mockup „anticheat-meldungen“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+</head><body style="margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif">
+<div style="padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px">Soll: Im Reiter „Admin“ eine Gruppe „Anticheat-Meldungen (Home Assistant)“. Vorhanden: Admin-Gruppen und Sensoren. Gestrichelt = neu.</div>
+<div style="display:flex;gap:6px;padding:10px 16px;border-bottom:1px solid var(--border);font-size:13px"><b style="border-bottom:2px solid var(--accent);padding-bottom:4px">Admin</b></div>
+<div style="margin:16px;padding:16px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b style="font-size:16px">Anticheat-Meldungen an Home Assistant (MQTT)</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<table style="width:100%;margin-top:12px;border-collapse:collapse;font-size:13px">
+<tr><td style="padding:8px;border-bottom:1px solid var(--border)">Kick durchgeführt</td><td style="border-bottom:1px solid var(--border)">☑ Meldung</td><td style="border-bottom:1px solid var(--border);color:var(--muted)">Spieler, Check, VL, Grund</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border)">Kick zurückgestellt (Lag/Backup/Bypass)</td><td style="border-bottom:1px solid var(--border)">☐ Meldung</td><td style="border-bottom:1px solid var(--border);color:var(--muted)">nur Protokoll</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border)">Grim nicht erreichbar oder Plugin-Hash falsch</td><td style="border-bottom:1px solid var(--border)">☑ Meldung</td><td style="border-bottom:1px solid var(--border);color:var(--err)">Warnung an Admin</td></tr>
+<tr><td style="padding:8px">Xray-Muster auffällig</td><td>☑ Meldung</td><td style="color:var(--muted)">nur Hinweis, keine Sanktion</td></tr></table>
+<div style="margin-top:12px;display:flex;gap:10px;align-items:center"><span style="color:var(--muted)">Sensoren:</span><span style="border:1px solid var(--border);border-radius:4px;padding:2px 8px">Anticheat aktiv</span><span style="border:1px solid var(--border);border-radius:4px;padding:2px 8px">Kicks heute</span><span style="border:1px solid var(--border);border-radius:4px;padding:2px 8px">Grim-Status</span></div>
+<div style="margin-top:12px;display:flex;gap:10px"><button style="padding:6px 14px;border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:4px">Testmeldung senden</button><button style="padding:6px 14px;border:0;background:var(--accent);color:var(--bg);border-radius:4px">Speichern</button></div>
+<div style="margin-top:8px;font-size:12px;color:var(--muted)">Speichern folgt dem bestehenden alles-oder-nichts-Ablauf mit getrennter Meldung für Speichern und Supervisor.</div></div>
+</body></html>

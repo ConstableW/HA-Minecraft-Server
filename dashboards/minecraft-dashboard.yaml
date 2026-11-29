@@ -189,8 +189,8 @@ sections:
             name: Erkannte Welten
           - entity: binary_sensor.minecraft_java_server_minecraft_world_exists
             name: Aktive Welt vorhanden
-          - entity: sensor.minecraft_java_server_minecraft_active_slot
-            name: Aktiver Slot
+          - entity: sensor.minecraft_java_server_minecraft_active_world_id
+            name: Aktive Welt-ID
       - type: conditional
         conditions:
           - entity: sensor.minecraft_java_server_minecraft_players_online
@@ -200,8 +200,8 @@ sections:
           title: Welt wechseln
           show_header_toggle: false
           entities:
-            - entity: select.minecraft_java_server_minecraft_world_slot
-              name: Aktiver Slot
+            - entity: select.minecraft_java_server_minecraft_world
+              name: Aktive Welt
       - type: conditional
         conditions:
           - entity: sensor.minecraft_java_server_minecraft_players_online
@@ -213,36 +213,6 @@ sections:
             Spieler sind online.
 
             Der Weltwechsel ist erst wieder moeglich, wenn der Server leer ist.
-      - type: entities
-        title: WORLD_1
-        show_header_toggle: false
-        entities:
-          - entity: sensor.minecraft_java_server_minecraft_world_1_name
-            name: Welt
-          - entity: sensor.minecraft_java_server_minecraft_world_1_server_name
-            name: Server
-          - entity: sensor.minecraft_java_server_minecraft_world_1_owner
-            name: OP
-      - type: entities
-        title: WORLD_2
-        show_header_toggle: false
-        entities:
-          - entity: sensor.minecraft_java_server_minecraft_world_2_name
-            name: Welt
-          - entity: sensor.minecraft_java_server_minecraft_world_2_server_name
-            name: Server
-          - entity: sensor.minecraft_java_server_minecraft_world_2_owner
-            name: OP
-      - type: entities
-        title: WORLD_3
-        show_header_toggle: false
-        entities:
-          - entity: sensor.minecraft_java_server_minecraft_world_3_name
-            name: Welt
-          - entity: sensor.minecraft_java_server_minecraft_world_3_server_name
-            name: Server
-          - entity: sensor.minecraft_java_server_minecraft_world_3_owner
-            name: OP
   - type: grid
     cards:
       - type: markdown

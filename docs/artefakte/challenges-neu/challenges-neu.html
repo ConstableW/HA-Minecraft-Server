@@ -1,0 +1,43 @@
+<html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x900">
+<!-- HASEC-Mockup „challenges-neu“ aus dem Architect-Gespräch „Graphify-Graph dauerhaft ablegen“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+</head><body style="margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif">
+<div style="padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px">Soll: Reiter „Challenges“ neu. Mehrere Challenges parallel, Start per Vorlage oder Paket, Belohnungen aus dem Katalog. Vorhanden war: ein Formular mit Rohfeldern. Gestrichelt = neu.</div>
+<div style="padding:16px;display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">Challenges</b><div style="display:flex;gap:8px"><button style="padding:6px 14px;border:0;background:var(--accent);color:var(--bg);border-radius:4px">+ Aus Vorlage starten</button><button style="padding:6px 14px;border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:4px">Paket starten</button></div></div>
+
+<div style="margin:0 16px 16px;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b>Laufende Challenges (3)</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:13px">
+<tr style="color:var(--muted);text-align:left"><th style="padding:6px">Challenge</th><th>Ziel</th><th>Führend</th><th>Endet</th><th>Belohnung</th><th></th></tr>
+<tr><td style="padding:8px;border-top:1px solid var(--border)"><b>Weitwanderer</b><br><span style="color:var(--muted);font-size:12px">mittel · Laufen</span></td><td>5.000 m laufen</td><td><div style="width:120px;height:8px;background:var(--border);border-radius:4px"><div style="width:72%;height:8px;background:var(--ok);border-radius:4px"></div></div><span style="font-size:12px">Mia 3.600 m</span></td><td>So 20:00</td><td>7 Tage Fliegen</td><td style="color:var(--muted)">Pausieren · Duplizieren · Beenden</td></tr>
+<tr><td style="padding:8px;border-top:1px solid var(--border)"><b>Erzbaron</b><br><span style="color:var(--muted);font-size:12px">leicht · Sammeln</span></td><td>64 Eisenerz abbauen</td><td><div style="width:120px;height:8px;background:var(--border);border-radius:4px"><div style="width:40%;height:8px;background:var(--ok);border-radius:4px"></div></div><span style="font-size:12px">Tom 26 Stück</span></td><td>Sa 12:00</td><td>Titel „Erzbaron“</td><td style="color:var(--muted)">Pausieren · Duplizieren · Beenden</td></tr>
+<tr><td style="padding:8px;border-top:1px solid var(--border)"><b>Nachtwache</b><br><span style="color:var(--muted);font-size:12px">schwer · Kampf</span></td><td>30 Monster nachts töten</td><td><div style="width:120px;height:8px;background:var(--border);border-radius:4px"><div style="width:20%;height:8px;background:var(--warn);border-radius:4px"></div></div><span style="font-size:12px">Lea 6</span></td><td>in 5 Tagen</td><td>Partikelspur 7 Tage</td><td style="color:var(--muted)">Pausieren · Duplizieren · Beenden</td></tr></table>
+<div style="margin-top:8px;font-size:12px;color:var(--muted)">Alle Spieler nehmen automatisch teil. OPs sind ausgeschlossen (Schalter unten).</div></div>
+
+<div style="display:flex;gap:16px;margin:0 16px">
+<div style="flex:1;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b>Vorlagen-Katalog</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<div style="margin:8px 0;display:flex;gap:6px;font-size:12px"><span style="border:1px solid var(--accent);border-radius:10px;padding:2px 8px">Alle</span><span style="border:1px solid var(--border);border-radius:10px;padding:2px 8px">Sammeln</span><span style="border:1px solid var(--border);border-radius:10px;padding:2px 8px">Laufen</span><span style="border:1px solid var(--border);border-radius:10px;padding:2px 8px">Kampf</span><span style="border:1px solid var(--border);border-radius:10px;padding:2px 8px">Bauen</span><span style="border:1px solid var(--border);border-radius:10px;padding:2px 8px">Entdecken</span></div>
+<div style="font-size:13px;line-height:1.9"><div>Weitwanderer · mittel · 1 Woche <span style="color:var(--muted)">→ Starten</span></div><div>Erzbaron · leicht · Wochenende <span style="color:var(--muted)">→ Starten</span></div><div>Höhlenforscher · mittel · 1 Woche <span style="color:var(--muted)">→ Starten</span></div><div>Baumeister · leicht · Tag <span style="color:var(--muted)">→ Starten</span></div><div style="color:var(--muted)">… 24 Vorlagen</div></div></div>
+<div style="flex:1;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b>Pakete (mehrere auf einmal)</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<div style="font-size:13px;line-height:1.9;margin-top:8px"><div><b>Ferienwoche</b> · 5 Challenges parallel, 7 Tage</div><div><b>Wochenende</b> · 3 Challenges, Fr bis So</div><div><b>Dauerrotation</b> · jede Woche eine neue</div></div>
+<div style="margin-top:8px;font-size:12px;color:var(--muted)">Start jetzt oder zu einem Zeitpunkt, Eingabe in lokaler Zeit.</div></div></div>
+
+<div style="margin:16px;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b>Starten: Weitwanderer</b><span style="color:var(--accent);font-size:12px">neu, nur 5 Angaben</span></div>
+<div style="display:flex;gap:20px;margin-top:10px;flex-wrap:wrap;font-size:13px">
+<div>Ziel<br><span style="border:1px solid var(--border);padding:4px 8px;display:inline-block;margin-top:4px">5000 m</span></div>
+<div>Dauer<br><span style="border:1px solid var(--border);padding:4px 8px;display:inline-block;margin-top:4px">7 Tage</span></div>
+<div>Start<br><span style="border:1px solid var(--border);padding:4px 8px;display:inline-block;margin-top:4px">Samstag 10:00</span></div>
+<div>Belohnung<br><span style="border:1px solid var(--border);padding:4px 8px;display:inline-block;margin-top:4px">Reihum: Fliegen · Titel · Partikel ▾</span></div>
+<div>OPs ausschließen<br><span style="border:1px solid var(--border);padding:4px 8px;display:inline-block;margin-top:4px">☑ ja</span></div></div>
+<div style="margin-top:10px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;font-size:12px"><b>Vorschau Login-Meldung:</b> Aktuelle Server-Challenge: Weitwanderer, 5000 m laufen, bis So 20:00. Belohnung: 7 Tage Fliegen.</div>
+<div style="margin-top:10px;display:flex;gap:8px"><button style="padding:6px 14px;border:0;background:var(--accent);color:var(--bg);border-radius:4px">Starten</button><button style="padding:6px 14px;border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:4px">Als Vorlage speichern</button><button style="padding:6px 14px;border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:4px">Export</button></div></div>
+
+<div style="margin:16px;padding:14px;border:2px dashed var(--accent);border-radius:8px;background:var(--surface)">
+<div style="display:flex;justify-content:space-between"><b>Belohnungs-Katalog</b><span style="color:var(--accent);font-size:12px">neu</span></div>
+<div style="font-size:13px;margin-top:8px">Fliegen (Tage) · Items (aus Liste) · XP-Level · Titel/Präfix · Partikelspur · Ankündigung. <span style="color:var(--muted)">Keine freien Befehle.</span></div></div>
+</body></html>

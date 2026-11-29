@@ -3,6 +3,11 @@ import json
 import sys
 from pathlib import Path
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover - the add-on image installs python3-yaml
+    yaml = None
+
 
 def read_json(path):
     source = Path(path)
@@ -19,6 +24,12 @@ def read_yaml(path):
     source = Path(path)
     if not source.is_file():
         return {}
+    if yaml is not None:
+        with source.open("r", encoding="utf-8-sig") as handle:
+            data = yaml.safe_load(handle) or {}
+        if not isinstance(data, dict):
+            raise SystemExit(f"{source} must contain a YAML mapping")
+        return data
     lines = source.read_text(encoding="utf-8-sig").splitlines()
     data = {}
     index = 0
@@ -74,6 +85,12 @@ def parse_scalar(value):
 def write_yaml(path, data):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if yaml is not None:
+        target.write_text(
+            yaml.safe_dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False),
+            encoding="utf-8",
+        )
+        return
     with target.open("w", encoding="utf-8") as handle:
         for key, value in data.items():
             handle.write(format_yaml_pair(key, value))
@@ -121,16 +138,8 @@ PACKAGED_DEFAULTS = {
     "server_name": "Familienserver",
     "server_owner": "",
     "motd": "Willkommen auf unserem Minecraft-Server",
-    "world_slot": "CUSTOM",
-    "world_1_name": "world",
-    "world_1_server_name": "",
-    "world_1_owner": "",
-    "world_2_name": "creative",
-    "world_2_server_name": "",
-    "world_2_owner": "",
-    "world_3_name": "test",
-    "world_3_server_name": "",
-    "world_3_owner": "",
+    "active_world": "",
+    "worlds": [],
     "level_name": "world",
     "allow_create_worlds": True,
     "gamemode": "survival",
@@ -169,6 +178,10 @@ PACKAGED_DEFAULTS = {
     "xray_suspicion_rcon_alerts": True,
     "xray_suspicion_alert_cooldown_seconds": 300,
     "xray_suspicion_rcon_save_before_scan": True,
+    "rcon_alert_target": "all",
+    "rcon_alert_players": "",
+    "rcon_alert_min_severity": "medium",
+    "rcon_alert_cooldown_seconds": 300,
     "plugins_enabled": False,
     "plugin_preset": "MANUAL",
     "modrinth_plugins": "",
@@ -223,7 +236,7 @@ def supervisor_is_empty_or_exact_packaged_defaults(supervisor):
     return True
 
 
-ALLOWED_COMMAND_KEYS = {"world_slot"}
+ALLOWED_COMMAND_KEYS = {"world_slot", "active_world", "world"}
 SUPERVISOR_OVERRIDE_KEYS = {
     "bedrock_enabled",
     "bedrock_port",
@@ -300,8 +313,12 @@ def read_command(path):
         return {}
     filtered = {key: value for key, value in command.items() if key in ALLOWED_COMMAND_KEYS and value is not None}
     slot = filtered.get("world_slot")
-    if slot and slot not in {"CUSTOM", "WORLD_1", "WORLD_2", "WORLD_3"}:
+    if slot is not None and not str(slot).strip():
         raise SystemExit(f"Invalid world_slot in command file: {slot}")
+    if filtered.get("active_world") and not str(filtered["active_world"]).strip():
+        raise SystemExit("Invalid active_world in command file")
+    if filtered.get("world") and not str(filtered["world"]).strip():
+        raise SystemExit("Invalid world in command file")
     return filtered
 
 
@@ -352,6 +369,12 @@ def main():
         persistent = read_yaml(persistent_yaml)
         effective = with_packaged_defaults(persistent or supervisor)
         if command:
+            if command.get("world_slot") and not command.get("active_world"):
+                command["active_world"] = command.get("world_slot")
+            if command.get("world") and not command.get("active_world"):
+                command["active_world"] = command.get("world")
+            command.pop("world_slot", None)
+            command.pop("world", None)
             effective.update(command)
             write_yaml(persistent_path, effective)
             write_json(effective_json, effective)

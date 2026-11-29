@@ -4,6 +4,7 @@ set -Eeuo pipefail
 OPTIONS_FILE="${OPTIONS_FILE:-/data/options.json}"
 SUPERVISOR_OPTIONS_FILE="${SUPERVISOR_OPTIONS_FILE:-/data/options.json}"
 MC_DATA_DIR="${MC_DATA_DIR:-/media/minecraft-java}"
+RUNTIME_DATA_DIR="${RUNTIME_DATA_DIR:-/data}"
 RUNTIME_CONFIG_DIR="${RUNTIME_CONFIG_DIR:-/ha-addon-config}"
 PERSISTENT_OPTIONS_YAML="${PERSISTENT_OPTIONS_YAML:-${MC_DATA_DIR}/addon-options.yaml}"
 RUNTIME_OPTIONS_YAML="${RUNTIME_OPTIONS_YAML:-${RUNTIME_CONFIG_DIR}/options.yaml}"
@@ -45,6 +46,7 @@ prepare_options_file() {
 
   mirror_runtime_options_copy
   apply_dashboard_command
+  reconcile_world_options
   mirror_runtime_options_copy
   restore_supervisor_options || log "init" "Could not mirror persistent config back to Home Assistant UI"
   export OPTIONS_FILE
@@ -83,6 +85,27 @@ apply_dashboard_command() {
   fi
 }
 
+reconcile_world_options() {
+  local result mode
+  if ! result="$(world_manager_command \
+      reconcile \
+      --options-file "${PERSISTENT_OPTIONS_YAML}" \
+      --data-dir "${MC_DATA_DIR}")"; then
+    fail "Failed to reconcile dynamic worlds in ${PERSISTENT_OPTIONS_YAML}"
+  fi
+  if [[ "${result}" == *'"migrated": true'* ]]; then
+    log "init" "Migrated legacy world slots into dynamic world list"
+  fi
+  if ! mode="$(python3 /usr/local/lib/ha-minecraft/options_config.py \
+      "${SUPERVISOR_OPTIONS_FILE}" \
+      "${PERSISTENT_OPTIONS_YAML}" \
+      "${EFFECTIVE_OPTIONS_FILE}" \
+      load-persistent)"; then
+    fail "Failed to reload reconciled world options"
+  fi
+  OPTIONS_FILE="${EFFECTIVE_OPTIONS_FILE}"
+}
+
 restore_supervisor_options() {
   local token="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
   local body="/tmp/ha-minecraft-supervisor-options.json"
@@ -119,7 +142,7 @@ opt() {
   local key="$1"
   local default="${2-}"
   if [[ -r "${OPTIONS_FILE}" ]]; then
-    jq -er --arg key "${key}" --arg default "${default}" '.[$key] // $default' "${OPTIONS_FILE}"
+    jq -r --arg key "${key}" --arg default "${default}" 'if .[$key] == null then $default else .[$key] end' "${OPTIONS_FILE}"
   else
     printf '%s\n' "${default}"
   fi
@@ -129,7 +152,7 @@ bool_opt() {
   local key="$1"
   local default="$2"
   local value
-  value="$(opt "${key}" "${default}")"
+  value="$(opt "${key}" "${default}")" || return 1
   case "${value,,}" in
     true) printf 'TRUE\n' ;;
     false) printf 'FALSE\n' ;;
@@ -306,15 +329,18 @@ validate_world_selection() {
   local level_name="$1"
   local allow_create="${2:-FALSE}"
   local configured_world="${MC_DATA_DIR}/${level_name}"
-  local runtime_world="/data/${level_name}"
+  local runtime_world="${RUNTIME_DATA_DIR}/${level_name}"
   local candidates
+
+  # Normal/autostart must reject the same media aliases as explicit activation.
+  validate_world_storage_paths "${level_name}" || return 1
 
   if world_has_level_data "${configured_world}"; then
     log "init" "Existing world detected: ${configured_world}"
     return 0
   fi
 
-  if [[ ! -L "${runtime_world}" ]] && world_has_level_data "${runtime_world}"; then
+  if runtime_world_is_current "${level_name}" && [[ ! -L "${runtime_world}" ]] && world_has_level_data "${runtime_world}"; then
     log "init" "Runtime world found for ${level_name}; moving it into media storage"
     mkdir -p "${MC_DATA_DIR}"
     mv "${runtime_world}" "${configured_world}"
@@ -340,6 +366,56 @@ validate_world_selection() {
   log "init" "No existing world named ${level_name}; Minecraft will create it"
 }
 
+validate_world_storage_paths() {
+  local part
+  if [[ -e "${RUNTIME_DATA_DIR}/.ha-world-trash-journal.json" ]]; then
+    log "error" "Open trash transaction; recover under world lock before start: ${RUNTIME_DATA_DIR}/.ha-world-trash-journal.json" >&2
+    return 1
+  fi
+  for part in "$1" "$1_nether" "$1_the_end"; do
+    if [[ -L "${MC_DATA_DIR}/${part}" ]]; then
+      log "error" "World start refuses symlink: ${MC_DATA_DIR}/${part}" >&2
+      return 1
+    fi
+  done
+}
+
+with_world_operation_lock() {
+  if [[ "${HA_WORLD_OPERATION_LOCK_HELD:-}" == 1 ]]; then
+    "$@"
+    return $?
+  fi
+  if ! mkdir "${RUNTIME_DATA_DIR}/.ha-world-operation-lock" 2>/dev/null; then
+    log "error" "World action active or stale world lock needs inspection; trash journal: ${RUNTIME_DATA_DIR}/.ha-world-trash-journal.json" >&2
+    return 1
+  fi
+  local HA_WORLD_OPERATION_LOCK_HELD=1 result=0 previous_exit_trap world_lock_owner_pid="${BASHPID}"
+  previous_exit_trap="$(trap -p EXIT)"
+  # fail() exits rather than returning. Release our lock on that path too;
+  # a forked backup/server process must never release its parent's lock.
+  trap 'if [[ "${BASHPID}" == "${world_lock_owner_pid}" ]]; then rmdir "${RUNTIME_DATA_DIR}/.ha-world-operation-lock"; fi' EXIT
+  if world_manager_command recover \
+      --options-file "${PERSISTENT_OPTIONS_YAML}" --data-dir "${MC_DATA_DIR}"; then
+    "$@" || result=$?
+  else
+    result=1
+  fi
+  rmdir "${RUNTIME_DATA_DIR}/.ha-world-operation-lock" || result=1
+  trap - EXIT
+  if [[ -n "${previous_exit_trap}" ]]; then
+    eval "${previous_exit_trap}"
+  fi
+  return "${result}"
+}
+
+world_manager_command() {
+  # Scope ownership to this child only; background server/backup processes must
+  # never inherit permission to bypass a lock held by their former parent.
+  HA_WORLD_OPERATION_LOCK_HELD="${HA_WORLD_OPERATION_LOCK_HELD:-}" \
+    RUNTIME_DATA_DIR="${RUNTIME_DATA_DIR}" \
+    python3 "${LIB_DIR:-/usr/local/lib/ha-minecraft}/world_manager.py" "$@"
+}
+
 copy_dir_contents() {
   local from="$1"
   local to="$2"
@@ -349,29 +425,66 @@ copy_dir_contents() {
   fi
 }
 
+runtime_world_is_current() {
+  local generation="${BACKUP_DIR}/.restore-generation"
+  [[ ! -e "${MC_DATA_DIR}/.deleted-worlds/$1" ]] || return 1
+  [[ ! -f "${generation}" ]] || cmp -s "${generation}" "${RUNTIME_DATA_DIR}/$1/.ha-restore-generation"
+}
+
 sync_world_from_media() {
   local level_name="$1"
+  validate_world_storage_paths "${level_name}" || return 1
+  local world_dir refresh=false deleted_runtime_trash=""
+  runtime_world_is_current "${level_name}" || refresh=true
+  if [[ -e "${MC_DATA_DIR}/.deleted-worlds/${level_name}" ]]; then
+    # Preserve remnants of an interrupted trash operation too; no old world
+    # data is discarded when this name is registered again.
+    mkdir -p "${MC_DATA_DIR}/trash/worlds" || return 1
+    deleted_runtime_trash="$(mktemp -d "${MC_DATA_DIR}/trash/worlds/${level_name}-runtime-XXXXXX")" || return 1
+  fi
   for world_dir in "${level_name}" "${level_name}_nether" "${level_name}_the_end"; do
-    if [[ -L "/data/${world_dir}" ]]; then
-      log "init" "Removing old symlink /data/${world_dir}; Vanilla requires a real directory"
-      rm -f "/data/${world_dir}"
+    if [[ "${refresh}" == true ]]; then
+      # A restore replaces the whole runtime world, including removed dimensions/files.
+      if [[ -n "${deleted_runtime_trash}" ]]; then
+        if [[ -e "${RUNTIME_DATA_DIR}/${world_dir}" || -L "${RUNTIME_DATA_DIR}/${world_dir}" ]]; then
+          mv "${RUNTIME_DATA_DIR}/${world_dir}" "${deleted_runtime_trash}/${world_dir}" || return 1
+        fi
+      else
+        rm -rf "${RUNTIME_DATA_DIR:?}/${world_dir}" || return 1
+      fi
     fi
-    if [[ -d "${MC_DATA_DIR}/${world_dir}" && ! -e "/data/${world_dir}" ]]; then
+    if [[ -L "${RUNTIME_DATA_DIR}/${world_dir}" ]]; then
+      log "init" "Removing old symlink /data/${world_dir}; Vanilla requires a real directory"
+      rm -f "${RUNTIME_DATA_DIR}/${world_dir}" || return 1
+    fi
+    if [[ -d "${MC_DATA_DIR}/${world_dir}" && ! -e "${RUNTIME_DATA_DIR}/${world_dir}" ]]; then
       log "init" "Copying ${world_dir} from media storage to runtime storage"
-      copy_dir_contents "${MC_DATA_DIR}/${world_dir}" "/data/${world_dir}"
+      copy_dir_contents "${MC_DATA_DIR}/${world_dir}" "${RUNTIME_DATA_DIR}/${world_dir}" || return 1
     fi
   done
+  if [[ "${refresh}" == true ]]; then
+    mkdir -p "${RUNTIME_DATA_DIR}/${level_name}" || return 1
+    if [[ -f "${BACKUP_DIR}/.restore-generation" ]]; then
+      cp "${BACKUP_DIR}/.restore-generation" "${RUNTIME_DATA_DIR}/${level_name}/.ha-restore-generation" || return 1
+    fi
+    rm -f "${MC_DATA_DIR}/.deleted-worlds/${level_name}" || return 1
+  fi
 }
 
 sync_world_to_media() {
   local level_name="$1"
+  local world_dir
+  if ! runtime_world_is_current "${level_name}"; then
+    log "sync" "Runtime world predates restore; refusing to overwrite restored media" >&2
+    return 1
+  fi
   for world_dir in "${level_name}" "${level_name}_nether" "${level_name}_the_end"; do
-    if [[ -d "/data/${world_dir}" && ! -L "/data/${world_dir}" ]]; then
+    if [[ -d "${RUNTIME_DATA_DIR}/${world_dir}" && ! -L "${RUNTIME_DATA_DIR}/${world_dir}" ]]; then
       log "sync" "Copying ${world_dir} to media storage"
-      rm -rf "${MC_DATA_DIR}/${world_dir}.sync-tmp"
-      copy_dir_contents "/data/${world_dir}" "${MC_DATA_DIR}/${world_dir}.sync-tmp"
-      rm -rf "${MC_DATA_DIR}/${world_dir}"
-      mv "${MC_DATA_DIR}/${world_dir}.sync-tmp" "${MC_DATA_DIR}/${world_dir}"
+      rm -rf "${MC_DATA_DIR}/${world_dir}.sync-tmp" || return 1
+      copy_dir_contents "${RUNTIME_DATA_DIR}/${world_dir}" "${MC_DATA_DIR}/${world_dir}.sync-tmp" || return 1
+      rm -rf "${MC_DATA_DIR}/${world_dir}" || return 1
+      mv "${MC_DATA_DIR}/${world_dir}.sync-tmp" "${MC_DATA_DIR}/${world_dir}" || return 1
     fi
   done
   fix_media_permissions
@@ -410,7 +523,7 @@ link_data_storage() {
   log "init" "Linking Minecraft storage into /data"
 
   mkdir -p /data
-  validate_world_selection "${level_name}" "${allow_create}"
+  validate_world_selection "${level_name}" "${allow_create}" || return 1
   if [[ "${server_type}" == "VANILLA" ]]; then
     sync_world_from_media "${level_name}"
   else

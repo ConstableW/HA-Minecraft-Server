@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hassos-minecraft/challenges_catalog.schema.json",
+  "title": "Challenge-Katalog (Vorlagen und Pakete)",
+  "description": "Vorlagen und Pakete für das Challenge-System. Geprüft vom Lader in challenge_api.py (Standardbibliothek, Teilmenge von JSON Schema: type, required, properties, additionalProperties, enum, const, pattern, minLength, maxLength, minimum, maximum, items, minItems, maxItems, uniqueItems, allOf, if/then, $ref).",
+  "type": "object",
+  "required": ["catalog_version", "templates", "packages"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "catalog_version": {"type": "integer", "minimum": 1},
+    "templates": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/template"}},
+    "packages": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/package"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9_]{1,48}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 60},
+    "duration": {
+      "type": "object",
+      "description": "Dauer; mindestens eines der Felder, Summe zwischen 1 Minute und 365 Tagen.",
+      "additionalProperties": false,
+      "properties": {
+        "days": {"type": "integer", "minimum": 0, "maximum": 365},
+        "hours": {"type": "integer", "minimum": 0, "maximum": 8760}
+      }
+    },
+    "objective": {
+      "type": "object",
+      "required": ["id", "metric", "target", "unit"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"},
+        "metric": {
+          "type": "string",
+          "description": "Metrik-ID aus challenge_machine.METRICS (nur Metriken, die Vanilla-Statistiken zählen; die interne Metrik external_progress wird nicht angeboten).",
+          "enum": [
+            "blocks_mined", "blocks_placed", "items_crafted", "items_picked_up", "mobs_killed", "mob_kills",
+            "player_kills", "deaths", "play_time", "distance_total", "on_foot", "walk", "sprint", "swim",
+            "walk_under_water", "climb", "crouch", "fly", "elytra", "boat", "horse", "minecart", "jumps",
+            "damage_dealt", "damage_taken", "fish_caught", "animals_bred", "villager_trades", "items_enchanted",
+            "raids_won", "custom_stat"
+          ]
+        },
+        "material": {"type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$"},
+        "target": {"type": "number", "minimum": 0.1, "maximum": 1000000000},
+        "unit": {"type": "string", "enum": ["Stück", "cm", "m", "km", "Ticks", "s", "min", "h", "Herzen", "Schadenspunkte", "Rohwert"]},
+        "world_scope": {"type": "string", "pattern": "^(all|[A-Za-z0-9_. -]{1,64})$"}
+      }
+    },
+    "reward": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"type": "string", "enum": ["item", "xp_levels", "temp_perk", "title", "particle_trail", "announcement"]},
+        "item": {"type": "string", "pattern": "^minecraft:[a-z0-9_]+$", "description": "Nur Items aus challenge_rewards.ITEMS."},
+        "amount": {"type": "integer", "minimum": 1, "maximum": 64},
+        "levels": {"type": "integer", "minimum": 1, "maximum": 100},
+        "perk": {"type": "string", "enum": ["fly", "winner_group"]},
+        "days": {"type": "integer", "minimum": 1, "maximum": 30},
+        "title": {"type": "string", "pattern": "^[0-9A-Za-zÄÖÜäöüß _.:+#/!?&-]{1,32}$"},
+        "particle": {"type": "string", "pattern": "^minecraft:[a-z0-9_]+$", "description": "Nur Partikel aus challenge_rewards.PARTICLES."},
+        "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Platzhalter {challenge} und {winner}."}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "item"}}}, "then": {"required": ["item", "amount"]}},
+        {"if": {"properties": {"type": {"const": "xp_levels"}}}, "then": {"required": ["levels"]}},
+        {"if": {"properties": {"type": {"const": "temp_perk"}}}, "then": {"required": ["perk", "days"]}},
+        {"if": {"properties": {"type": {"const": "title"}}}, "then": {"required": ["title"]}},
+        {"if": {"properties": {"type": {"const": "particle_trail"}}}, "then": {"required": ["particle", "days"]}}
+      ]
+    },
+    "rewards": {
+      "type": "object",
+      "required": ["selection", "pool"],
+      "additionalProperties": false,
+      "properties": {
+        "selection": {"type": "string", "enum": ["fixed", "round_robin"], "description": "fixed: immer Paket 1; round_robin: reihum, Zähler bleibt über Neustarts erhalten."},
+        "rotation_key": {"$ref": "#/$defs/id"},
+        "pool": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/reward"}}
+        }
+      }
+    },
+    "template": {
+      "type": "object",
+      "required": ["id", "name", "category", "difficulty", "recommended_duration", "objectives", "winner_mode", "rewards"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"},
+        "description": {"type": "string", "maxLength": 300},
+        "category": {"type": "string", "enum": ["sammeln", "laufen", "kampf", "bauen", "entdecken", "ueberleben", "zeit"]},
+        "difficulty": {"type": "string", "enum": ["leicht", "mittel", "schwer"]},
+        "icon": {"type": "string", "pattern": "^mdi:[a-z0-9-]{1,40}$"},
+        "recommended_duration": {"$ref": "#/$defs/duration"},
+        "objectives": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/objective"}},
+        "winner_mode": {"type": "string", "enum": ["first_completion", "highest_value_at_end", "individual_completion"]},
+        "ranking_objective_id": {"$ref": "#/$defs/id"},
+        "end_mode": {"type": "string", "enum": ["duration", "first_completion", "manual"], "description": "Standard: duration (empfohlene Dauer)."},
+        "rewards": {"$ref": "#/$defs/rewards"},
+        "login_text": {"type": "string", "maxLength": 160}
+      }
+    },
+    "overrides": {
+      "type": "object",
+      "description": "Erlaubte Überschreibungen beim Start aus Vorlage oder Paket.",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/text"},
+        "target_value": {"type": "number", "minimum": 0.1},
+        "target_unit": {"type": "string"},
+        "duration_days": {"type": "integer", "minimum": 0, "maximum": 365},
+        "duration_hours": {"type": "integer", "minimum": 0, "maximum": 8760},
+        "reward_selection": {"type": "string", "enum": ["fixed", "round_robin"]},
+        "exclude_ops": {"type": "boolean"},
+        "login_text": {"type": "string", "maxLength": 160}
+      }
+    },
+    "package": {
+      "type": "object",
+      "required": ["id", "name", "templates", "duration"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"},
+        "description": {"type": "string", "maxLength": 300},
+        "duration": {"$ref": "#/$defs/duration"},
+        "templates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["template_id"],
+            "additionalProperties": false,
+            "properties": {
+              "template_id": {"$ref": "#/$defs/id"},
+              "overrides": {"$ref": "#/$defs/overrides"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
