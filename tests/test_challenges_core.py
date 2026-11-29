@@ -77,9 +77,10 @@ class ParallelChallengeTests(unittest.TestCase):
 
     def test_exclude_ops_on_and_off(self):
         (self.data / "ops.json").write_text(json.dumps([{"uuid": UUID_A, "name": "Alex", "level": 4}]), encoding="utf-8")
-        with_ops_excluded = api.create(self.paths, payload("Ohne OPs", "walk", 10, "m"), T0)
+        with_ops_excluded = api.create(self.paths, payload("Ohne OPs", "walk", 10, "m", exclude_ops=True), T0)
         with_ops = api.create(self.paths, payload("Mit OPs", "walk", 10, "m", exclude_ops=False), T0)
-        self.assertTrue(with_ops_excluded["exclude_ops"], "OPs are excluded by default")
+        self.assertTrue(with_ops_excluded["exclude_ops"], "explicit exclude_ops=true excludes OPs")
+        self.assertFalse(with_ops["exclude_ops"])
         api.start(self.paths, with_ops_excluded["challenge_id"], T0)
         api.start(self.paths, with_ops["challenge_id"], T0)
         write_stats(self.data, UUID_A, custom={"walk_one_cm": 0})
@@ -426,6 +427,42 @@ class UnitAndValidationTests(unittest.TestCase):
                 api.update(paths, created["challenge_id"], {"objectives": [other]}, T0)
             self.assertIn("hat bereits Fortschritt", str(ctx.exception))
             self.assertEqual(progress_of(paths, created["challenge_id"], ids["Alex"], "strecke"), 3000)
+
+
+class ExcludeOpsDefaultTests(unittest.TestCase):
+    """New challenges let OPs take part; an explicitly stored flag is never overwritten."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+        self.paths = machine.data_paths(self.data)
+        self.ids = add_players(self.paths, ("Alex", UUID_A), ("Bea", UUID_B))
+        (self.data / "ops.json").write_text(json.dumps([{"uuid": UUID_A, "name": "Alex", "level": 4}]), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tick(self, now):
+        return machine.scheduler_tick(self.paths, now=now, data_dir=self.data, active_world="world", tz_name=TZ)
+
+    def test_new_challenge_without_flag_lets_ops_take_part(self):
+        walk = api.create(self.paths, payload("Standard", "walk", 10, "m"), T0)
+        self.assertFalse(walk["exclude_ops"])
+        api.start(self.paths, walk["challenge_id"], T0)
+        write_stats(self.data, UUID_A, custom={"walk_one_cm": 0})
+        self.tick(T0 + timedelta(seconds=10))
+        write_stats(self.data, UUID_A, custom={"walk_one_cm": 2000})
+        self.tick(T0 + timedelta(seconds=20))
+        self.assertEqual(progress_of(self.paths, walk["challenge_id"], self.ids["Alex"]), 1000)
+
+    def test_stored_flag_survives_reload_unchanged(self):
+        for stored in (True, False):
+            created = api.create(self.paths, payload(f"Gespeichert {stored}", "walk", 10, "m", exclude_ops=stored), T0)
+            raw = machine.get_challenge_raw(self.paths, created["challenge_id"])
+            self.assertEqual(raw["exclude_ops"], stored)
+            again = machine.normalize_challenge(raw, previous=raw)
+            self.assertEqual(again["exclude_ops"], stored)
+            self.assertEqual(machine.normalize_challenge(raw)["exclude_ops"], stored)
 
 
 if __name__ == "__main__":

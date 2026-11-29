@@ -158,7 +158,7 @@ def template_payload(template):
         "duration_seconds": duration_seconds(template.get("recommended_duration")),
         "reward_pool": {"selection": pool.get("selection") or "fixed", "rotation_key": pool.get("rotation_key") or "", "bundles": pool.get("pool") or []},
         "login_text": template.get("login_text") or "",
-        "exclude_ops": True,
+        "exclude_ops": False,
         "status": "planned",
     }
 

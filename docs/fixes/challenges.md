@@ -215,6 +215,9 @@ unverändert (der alte Test legt damit einen abgeschlossenen Eintrag an).
 - Startformular mit fünf Angaben: Ziel, Dauer in Tagen, lokaler Start, Belohnung reihum aus den
   Katalogpools, OPs ausschließen. Mehrziel-Vorlagen haben mehrere Teilwerte innerhalb der Angabe Ziel.
   Entfernungen stehen in Metern, Spielzeit in Minuten; es gibt keine cm-/Ticks-Eingabe.
+- OPs: Neue Challenges nehmen OPs standardmäßig teil (`exclude_ops` = false). Der Haken „OPs ausschließen“
+  ist beim neuen Start nicht gesetzt; wer OPs ausschließen will, setzt ihn. Gespeicherte Werte bleiben
+  beim Laden, Bearbeiten und bei der v1-Migration unverändert.
 - Die Login-Vorschau aktualisiert sich über die API ohne Speichern. Sie verwendet denselben Textgenerator
   wie die echte Login-Meldung. Vor Reservierung steht ehrlich „reihum: …“, nach Start die konkrete Belohnung.
 - „Als Vorlage speichern“ speichert einen bestehenden Challenge-Entwurf; solche Entwürfe erscheinen im

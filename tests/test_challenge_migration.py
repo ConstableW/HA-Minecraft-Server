@@ -57,6 +57,16 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(challenges["schema_version"], 2)
         self.assertTrue(list(self.root.glob("*.pre-v2-*.bak")))
 
+    def test_exclude_ops_values_are_kept_as_stored(self):
+        # Old challenges keep their exact stored flag (true and false), the new default never applies to them.
+        self.migrate()
+        migrated = {item["challenge_id"]: item for item in machine.load_challenges(self.paths)["challenges"]}
+        stored = [(cid, self.old(cid)["exclude_ops"]) for cid in migrated if "exclude_ops" in self.old(cid)]
+        self.assertIn(True, [value for _, value in stored], "fixture needs an old true value")
+        self.assertIn(False, [value for _, value in stored], "fixture needs an old false value")
+        for challenge_id, value in stored:
+            self.assertIs(migrated[challenge_id]["exclude_ops"], value, challenge_id)
+
     def test_nothing_is_lost(self):
         self.migrate()
         migrated = {item["challenge_id"]: item for item in machine.load_challenges(self.paths)["challenges"]}

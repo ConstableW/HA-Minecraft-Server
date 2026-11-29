@@ -247,6 +247,10 @@ class HandlerRenderingTests(Case):
         fields = {attrs.get('name') for tag, attrs in Elements(admin).tags if tag in {'input', 'select'}}
         self.assertTrue({'target_0', 'duration_days', 'start_local', 'reward_id', 'exclude_ops'} <= fields)
         self.assertNotIn('target_unit', fields)
+        # New challenge: the existing "OPs ausschließen" box starts unchecked (OPs take part by default).
+        ops_boxes = [attrs for tag, attrs in Elements(admin).tags if tag == 'input' and attrs.get('name') == 'exclude_ops']
+        self.assertEqual(len(ops_boxes), 1)
+        self.assertNotIn('checked', ops_boxes[0])
 
     def test_handler_validates_and_preview_does_not_save(self):
         self.act('preview', **self.form(target_0='321'))

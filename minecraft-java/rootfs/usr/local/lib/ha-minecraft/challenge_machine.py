@@ -1075,7 +1075,8 @@ def normalize_challenge(raw, previous=None, v1_defaults=False):
     login_text = raw.get("login_text")
     if login_text is None and raw.get("join_message"):
         login_text = raw.get("join_message")
-    exclude_default = previous.get("exclude_ops", False if v1_defaults else True)
+    # Neue Challenges nehmen OPs standardmäßig teil; v1-Migration (False) bleibt gleich.
+    exclude_default = previous.get("exclude_ops", False)
     try:
         duration = int(float(raw.get("duration_seconds") or 0))
     except (TypeError, ValueError):
@@ -2393,11 +2394,11 @@ def rcon_executor_from_env(environ=None):
     password = str(environ.get("RCON_PASSWORD"))
 
     def run(command):
-        try:
         if command == "list":  # shared snapshot: one `list` for all pollers within a few seconds
             shared = rcon_client.read_snapshot("list")
             if shared is not None:
                 return True, shared.strip()
+        try:
             result = subprocess.run(
                 ["rcon-cli", "--host", "127.0.0.1", "--port", port, "--password", password, command],
                 check=False,
@@ -2417,9 +2418,9 @@ def rcon_executor_from_env(environ=None):
             if kind == "ambiguous":
                 raise rewards.RconAmbiguous(rewards.safe_display(output, 120) or "Ausgang unklar")
         failed = result.returncode != 0 or any(pattern in output.lower() for pattern in RCON_FAILURE_PATTERNS)
-        return (not failed), output
         if command == "list" and not failed:
             rcon_client.store_snapshot(output, "list")
+        return (not failed), output
 
     return run
 
