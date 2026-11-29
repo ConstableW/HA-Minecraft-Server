@@ -1,5 +1,5 @@
 name: Minecraft Java Server
-version: "0.6.25"
+version: "0.7.16"
 slug: minecraft_java
 description: Paper, Purpur, or Vanilla Minecraft Java server for Home Assistant OS
 url: https://github.com/local/minecraftserver-hassos/tree/main/minecraft-java
@@ -38,17 +38,7 @@ options:
   server_name: Familienserver
   server_owner: ""
   motd: Willkommen auf unserem Minecraft-Server
-  world_slot: CUSTOM
-  world_1_name: world
-  world_1_server_name: ""
-  world_1_owner: ""
-  world_2_name: creative
-  world_2_server_name: ""
-  world_2_owner: ""
-  world_3_name: test
-  world_3_server_name: ""
-  world_3_owner: ""
-  level_name: world
+  active_world: ""
   allow_create_worlds: true
   gamemode: survival
   difficulty: normal
@@ -85,6 +75,10 @@ options:
   xray_suspicion_rcon_alerts: true
   xray_suspicion_alert_cooldown_seconds: 300
   xray_suspicion_rcon_save_before_scan: true
+  rcon_alert_target: all
+  rcon_alert_players: ""
+  rcon_alert_min_severity: medium
+  rcon_alert_cooldown_seconds: 300
   plugins_enabled: false
   plugin_preset: MANUAL
   modrinth_plugins: ""
@@ -126,17 +120,7 @@ schema:
   server_name: str
   server_owner: str?
   motd: str
-  world_slot: list(CUSTOM|WORLD_1|WORLD_2|WORLD_3)
-  world_1_name: str
-  world_1_server_name: str?
-  world_1_owner: str?
-  world_2_name: str
-  world_2_server_name: str?
-  world_2_owner: str?
-  world_3_name: str
-  world_3_server_name: str?
-  world_3_owner: str?
-  level_name: str
+  active_world: str?
   allow_create_worlds: bool
   level_seed: str?
   gamemode: list(survival|creative|adventure|spectator)
@@ -181,6 +165,10 @@ schema:
   xray_suspicion_rcon_alerts: bool
   xray_suspicion_alert_cooldown_seconds: int(30,3600)
   xray_suspicion_rcon_save_before_scan: bool
+  rcon_alert_target: list(off|all|ops|named_players)
+  rcon_alert_players: str?
+  rcon_alert_min_severity: list(low|medium|high)
+  rcon_alert_cooldown_seconds: int(30,3600)?
   plugins_enabled: bool
   plugin_preset: list(MANUAL|NONE|BEDROCK_GEYSER|TPA_ESSENTIALSX|FAMILY_STARTER|VOICE_CHAT|MAP_BLUEMAP|PERMISSIONS_LUCKPERMS)
   modrinth_plugins: str?

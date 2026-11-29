@@ -9,20 +9,11 @@ command_line:
         - config_path
         - active_slot
         - active_world
+        - active_world_id
         - active_server_name
         - active_owner
-        - level_name
         - server_name
         - server_owner
-        - world_1_name
-        - world_1_server_name
-        - world_1_owner
-        - world_2_name
-        - world_2_server_name
-        - world_2_owner
-        - world_3_name
-        - world_3_server_name
-        - world_3_owner
         - bedrock_enabled
         - bedrock_port
   - sensor:
@@ -80,6 +71,7 @@ template:
   - sensor:
       - name: Minecraft Players Online
         unique_id: minecraft_players_online
+        availability: "{{ state_attr('sensor.minecraft_server_status', 'players_online') is not none }}"
         state: "{{ state_attr('sensor.minecraft_server_status', 'players_online') | int(0) }}"
         icon: mdi:account-group
         unit_of_measurement: players
@@ -92,12 +84,14 @@ template:
 
       - name: Minecraft Java Players
         unique_id: minecraft_players_java
+        availability: "{{ state_attr('sensor.minecraft_server_status', 'players_java') is not none }}"
         state: "{{ state_attr('sensor.minecraft_server_status', 'players_java') | int(0) }}"
         icon: mdi:microsoft-xbox-controller
         unit_of_measurement: players
 
       - name: Minecraft Bedrock Players
         unique_id: minecraft_players_bedrock
+        availability: "{{ state_attr('sensor.minecraft_server_status', 'players_bedrock') is not none }}"
         state: "{{ state_attr('sensor.minecraft_server_status', 'players_bedrock') | int(0) }}"
         icon: mdi:cellphone
         unit_of_measurement: players
@@ -149,9 +143,9 @@ template:
         state: "{{ 'yes' if state_attr('sensor.minecraft_server_status', 'world_exists') else 'no' }}"
         icon: mdi:map-check
 
-      - name: Minecraft Active Slot
+      - name: Minecraft Active World ID
         unique_id: minecraft_active_slot
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'active_slot') or 'unknown' }}"
+        state: "{{ state_attr('sensor.minecraft_addon_config', 'active_world_id') or state_attr('sensor.minecraft_addon_config', 'active_slot') or 'unknown' }}"
         icon: mdi:map-marker
 
       - name: Minecraft Active World
@@ -168,87 +162,3 @@ template:
         unique_id: minecraft_active_owner
         state: "{{ state_attr('sensor.minecraft_addon_config', 'active_owner') or 'unknown' }}"
         icon: mdi:account-key
-
-      - name: Minecraft World 1 Name
-        unique_id: minecraft_world_1_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_1_name') or 'not set' }}"
-        icon: mdi:cube-outline
-
-      - name: Minecraft World 1 Server Name
-        unique_id: minecraft_world_1_server_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_1_server_name') or 'not set' }}"
-        icon: mdi:server
-
-      - name: Minecraft World 1 Owner
-        unique_id: minecraft_world_1_owner
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_1_owner') or 'not set' }}"
-        icon: mdi:account-key
-
-      - name: Minecraft World 2 Name
-        unique_id: minecraft_world_2_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_2_name') or 'not set' }}"
-        icon: mdi:cube-outline
-
-      - name: Minecraft World 2 Server Name
-        unique_id: minecraft_world_2_server_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_2_server_name') or 'not set' }}"
-        icon: mdi:server
-
-      - name: Minecraft World 2 Owner
-        unique_id: minecraft_world_2_owner
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_2_owner') or 'not set' }}"
-        icon: mdi:account-key
-
-      - name: Minecraft World 3 Name
-        unique_id: minecraft_world_3_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_3_name') or 'not set' }}"
-        icon: mdi:cube-outline
-
-      - name: Minecraft World 3 Server Name
-        unique_id: minecraft_world_3_server_name
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_3_server_name') or 'not set' }}"
-        icon: mdi:server
-
-      - name: Minecraft World 3 Owner
-        unique_id: minecraft_world_3_owner
-        state: "{{ state_attr('sensor.minecraft_addon_config', 'world_3_owner') or 'not set' }}"
-        icon: mdi:account-key
-
-shell_command:
-  minecraft_select_world_1: "mkdir -p /media/minecraft-java && printf 'world_slot: WORLD_1\\n' > /media/minecraft-java/dashboard-command.yaml"
-  minecraft_select_world_2: "mkdir -p /media/minecraft-java && printf 'world_slot: WORLD_2\\n' > /media/minecraft-java/dashboard-command.yaml"
-  minecraft_select_world_3: "mkdir -p /media/minecraft-java && printf 'world_slot: WORLD_3\\n' > /media/minecraft-java/dashboard-command.yaml"
-  minecraft_select_custom_world: "mkdir -p /media/minecraft-java && printf 'world_slot: CUSTOM\\n' > /media/minecraft-java/dashboard-command.yaml"
-
-script:
-  minecraft_switch_world_1:
-    alias: Minecraft Switch WORLD_1
-    sequence:
-      - service: shell_command.minecraft_select_world_1
-      - service: hassio.addon_restart
-        data:
-          addon: local_minecraft_java
-
-  minecraft_switch_world_2:
-    alias: Minecraft Switch WORLD_2
-    sequence:
-      - service: shell_command.minecraft_select_world_2
-      - service: hassio.addon_restart
-        data:
-          addon: local_minecraft_java
-
-  minecraft_switch_world_3:
-    alias: Minecraft Switch WORLD_3
-    sequence:
-      - service: shell_command.minecraft_select_world_3
-      - service: hassio.addon_restart
-        data:
-          addon: local_minecraft_java
-
-  minecraft_switch_custom_world:
-    alias: Minecraft Switch CUSTOM
-    sequence:
-      - service: shell_command.minecraft_select_custom_world
-      - service: hassio.addon_restart
-        data:
-          addon: local_minecraft_java

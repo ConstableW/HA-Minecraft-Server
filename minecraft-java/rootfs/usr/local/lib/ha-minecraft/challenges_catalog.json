@@ -1,0 +1,925 @@
+{
+  "$schema": "./challenges_catalog.schema.json",
+  "catalog_version": 2,
+  "templates": [
+    {
+      "id": "weitwanderer",
+      "name": "Weitwanderer",
+      "description": "Wer zuerst 5.000 m zu Fuß zurücklegt, gewinnt. Boot, Pferd und Elytra zählen nicht.",
+      "category": "laufen",
+      "difficulty": "mittel",
+      "icon": "mdi:walk",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "zu_fuss", "name": "Zu Fuß", "metric": "on_foot", "target": 5000, "unit": "m"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "weitwanderer",
+        "pool": [
+          [
+            {"type": "temp_perk", "perk": "fly", "days": 7},
+            {"type": "announcement", "text": "{winner} ist Weitwanderer der Woche!"}
+          ],
+          [
+            {"type": "title", "title": "Weitwanderer"},
+            {"type": "announcement", "text": "{winner} ist Weitwanderer der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:end_rod", "days": 7},
+            {"type": "announcement", "text": "{winner} ist Weitwanderer der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Jeder Meter zu Fuß zählt."
+    },
+    {
+      "id": "erzbaron",
+      "name": "Erzbaron",
+      "description": "Baue als Erste oder Erster 64 Eisenerz ab (normales Eisenerz, kein Tiefenschiefer).",
+      "category": "sammeln",
+      "difficulty": "leicht",
+      "icon": "mdi:pickaxe",
+      "recommended_duration": {"days": 2},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "eisenerz", "name": "Eisenerz abbauen", "metric": "blocks_mined", "material": "minecraft:iron_ore", "target": 64, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "erzbaron",
+        "pool": [
+          [
+            {"type": "title", "title": "Erzbaron"},
+            {"type": "item", "item": "minecraft:iron_ingot", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist der neue Erzbaron!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:gold_ingot", "amount": 8},
+            {"type": "xp_levels", "levels": 6},
+            {"type": "announcement", "text": "{winner} ist der neue Erzbaron!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:glow", "days": 3},
+            {"type": "item", "item": "minecraft:diamond", "amount": 1},
+            {"type": "announcement", "text": "{winner} ist der neue Erzbaron!"}
+          ]
+        ]
+      },
+      "login_text": "Fortschritt wird beim Speichern des Servers übernommen (alle paar Minuten)."
+    },
+    {
+      "id": "nachtwache",
+      "name": "Nachtwache",
+      "description": "Wer in fünf Tagen die meisten Zombies besiegt, gewinnt. Bei Gleichstand gewinnt, wer den Wert zuerst erreicht hat.",
+      "category": "kampf",
+      "difficulty": "schwer",
+      "icon": "mdi:sword",
+      "recommended_duration": {"days": 5},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "zombies",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "zombies", "name": "Zombies besiegen", "metric": "mobs_killed", "material": "minecraft:zombie", "target": 30, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "nachtwache",
+        "pool": [
+          [
+            {"type": "particle_trail", "particle": "minecraft:flame", "days": 7},
+            {"type": "xp_levels", "levels": 10},
+            {"type": "announcement", "text": "{winner} hält die beste Nachtwache!"}
+          ],
+          [
+            {"type": "title", "title": "Nachtwache"},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 3},
+            {"type": "announcement", "text": "{winner} hält die beste Nachtwache!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:arrow", "amount": 64},
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 16},
+            {"type": "announcement", "text": "{winner} hält die beste Nachtwache!"}
+          ]
+        ]
+      },
+      "login_text": "Rangliste mit /challenge."
+    },
+    {
+      "id": "holzfaeller",
+      "name": "Holzfäller",
+      "description": "Baue 64 Eichen-, 64 Fichten- und 64 Birkenstämme ab. Wer alle drei Ziele zuerst erreicht, gewinnt.",
+      "category": "sammeln",
+      "difficulty": "mittel",
+      "icon": "mdi:tree",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "eiche", "name": "Eichenstämme", "metric": "blocks_mined", "material": "minecraft:oak_log", "target": 64, "unit": "Stück"},
+        {"id": "fichte", "name": "Fichtenstämme", "metric": "blocks_mined", "material": "minecraft:spruce_log", "target": 64, "unit": "Stück"},
+        {"id": "birke", "name": "Birkenstämme", "metric": "blocks_mined", "material": "minecraft:birch_log", "target": 64, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "holzfaeller",
+        "pool": [
+          [
+            {"type": "title", "title": "Holzfäller"},
+            {"type": "item", "item": "minecraft:bookshelf", "amount": 6},
+            {"type": "announcement", "text": "{winner} ist der Holzfäller der Woche!"}
+          ],
+          [
+            {"type": "xp_levels", "levels": 8},
+            {"type": "item", "item": "minecraft:torch", "amount": 64},
+            {"type": "announcement", "text": "{winner} ist der Holzfäller der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:emerald", "amount": 5},
+            {"type": "particle_trail", "particle": "minecraft:cherry_leaves", "days": 3},
+            {"type": "announcement", "text": "{winner} ist der Holzfäller der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Gezählt werden abgebaute Stämme, nicht Äste oder Bretter."
+    },
+    {
+      "id": "erntemeister",
+      "name": "Erntemeister",
+      "description": "Wer in einer Woche den meisten Weizen erntet, gewinnt. Richtwert für den Fortschrittsbalken: 200 Weizenpflanzen.",
+      "category": "sammeln",
+      "difficulty": "leicht",
+      "icon": "mdi:barley",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "weizen",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "weizen", "name": "Weizen ernten", "metric": "blocks_mined", "material": "minecraft:wheat", "target": 200, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "erntemeister",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 16},
+            {"type": "item", "item": "minecraft:cake", "amount": 1},
+            {"type": "announcement", "text": "{winner} ist Erntemeister der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:bread", "amount": 32},
+            {"type": "xp_levels", "levels": 5},
+            {"type": "announcement", "text": "{winner} ist Erntemeister der Woche!"}
+          ],
+          [
+            {"type": "title", "title": "Erntemeister"},
+            {"type": "item", "item": "minecraft:cookie", "amount": 32},
+            {"type": "announcement", "text": "{winner} ist Erntemeister der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Jede abgebaute Weizenpflanze zählt, auch unreife."
+    },
+    {
+      "id": "angler",
+      "name": "Petri Heil",
+      "description": "Wer zuerst 25 Fänge an der Angel hat, gewinnt. Es zählt jeder Fang: Fische, Schätze und auch Krempel.",
+      "category": "sammeln",
+      "difficulty": "leicht",
+      "icon": "mdi:fish",
+      "recommended_duration": {"days": 2, "hours": 12},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "faenge", "name": "Fänge", "metric": "fish_caught", "target": 25, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "angler",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:name_tag", "amount": 3},
+            {"type": "item", "item": "minecraft:lead", "amount": 3},
+            {"type": "announcement", "text": "{winner} ist der Angelkönig des Wochenendes!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 16},
+            {"type": "xp_levels", "levels": 5},
+            {"type": "announcement", "text": "{winner} ist der Angelkönig des Wochenendes!"}
+          ],
+          [
+            {"type": "title", "title": "Angelkönig"},
+            {"type": "item", "item": "minecraft:emerald", "amount": 3},
+            {"type": "announcement", "text": "{winner} ist der Angelkönig des Wochenendes!"}
+          ]
+        ]
+      },
+      "login_text": "Der Fortschritt erscheint nach dem nächsten Speichern des Servers."
+    },
+    {
+      "id": "diamantenfieber",
+      "name": "Diamantenfieber",
+      "description": "Baue als Erste oder Erster 10 Tiefenschiefer-Diamanterze ab (unterhalb von Höhe 0). Normales Diamanterz zählt nicht.",
+      "category": "sammeln",
+      "difficulty": "schwer",
+      "icon": "mdi:diamond-stone",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "diamanten", "name": "Tiefenschiefer-Diamanterz", "metric": "blocks_mined", "material": "minecraft:deepslate_diamond_ore", "target": 10, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "diamantenfieber",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:diamond", "amount": 3},
+            {"type": "xp_levels", "levels": 15},
+            {"type": "announcement", "text": "{winner} hat das Diamantenfieber gewonnen!"}
+          ],
+          [
+            {"type": "title", "title": "Diamantenfieber"},
+            {"type": "item", "item": "minecraft:emerald", "amount": 8},
+            {"type": "announcement", "text": "{winner} hat das Diamantenfieber gewonnen!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:totem_of_undying", "days": 7},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 3},
+            {"type": "announcement", "text": "{winner} hat das Diamantenfieber gewonnen!"}
+          ]
+        ]
+      },
+      "login_text": "Tipp: Diamanten liegen am häufigsten tief unter Höhe 0."
+    },
+    {
+      "id": "sprintkoenig",
+      "name": "Sprintkönig",
+      "description": "Sprinte an einem Tag 2.500 m. Alle, die es schaffen, bekommen die Belohnung.",
+      "category": "laufen",
+      "difficulty": "leicht",
+      "icon": "mdi:run-fast",
+      "recommended_duration": {"days": 1},
+      "winner_mode": "individual_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "sprint", "name": "Sprinten", "metric": "sprint", "target": 2500, "unit": "m"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "sprintkoenig",
+        "pool": [
+          [
+            {"type": "xp_levels", "levels": 5},
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 8},
+            {"type": "announcement", "text": "Sprint geschafft: {winner}"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 12},
+            {"type": "item", "item": "minecraft:cookie", "amount": 16},
+            {"type": "announcement", "text": "Sprint geschafft: {winner}"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:happy_villager", "days": 2},
+            {"type": "item", "item": "minecraft:coal", "amount": 16},
+            {"type": "announcement", "text": "Sprint geschafft: {winner}"}
+          ]
+        ]
+      },
+      "login_text": "Nur Sprinten zählt, Gehen nicht."
+    },
+    {
+      "id": "marathon",
+      "name": "Marathon",
+      "description": "Lege als Erste oder Erster einen Marathon zu Fuß zurück: 42,2 km gehen, sprinten oder schleichen.",
+      "category": "laufen",
+      "difficulty": "schwer",
+      "icon": "mdi:flag-checkered",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "marathon", "name": "Zu Fuß", "metric": "on_foot", "target": 42.2, "unit": "km"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "marathon",
+        "pool": [
+          [
+            {"type": "temp_perk", "perk": "fly", "days": 3},
+            {"type": "xp_levels", "levels": 20},
+            {"type": "announcement", "text": "{winner} hat den Marathon gewonnen!"}
+          ],
+          [
+            {"type": "title", "title": "Marathonläufer"},
+            {"type": "item", "item": "minecraft:diamond", "amount": 3},
+            {"type": "announcement", "text": "{winner} hat den Marathon gewonnen!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:end_rod", "days": 7},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 4},
+            {"type": "announcement", "text": "{winner} hat den Marathon gewonnen!"}
+          ]
+        ]
+      },
+      "login_text": "Boot, Pferd, Elytra und Lore zählen nicht."
+    },
+    {
+      "id": "monsterjaeger",
+      "name": "Monsterjäger",
+      "description": "Wer in einer Woche die meisten Monster besiegt, gewinnt. Richtwert für den Fortschrittsbalken: 150 besiegte Mobs.",
+      "category": "kampf",
+      "difficulty": "mittel",
+      "icon": "mdi:ghost",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "monster",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "monster", "name": "Mobs besiegen", "metric": "mob_kills", "target": 150, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "monsterjaeger",
+        "pool": [
+          [
+            {"type": "title", "title": "Monsterjäger"},
+            {"type": "xp_levels", "levels": 12},
+            {"type": "announcement", "text": "{winner} ist Monsterjäger der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 4},
+            {"type": "item", "item": "minecraft:arrow", "amount": 64},
+            {"type": "announcement", "text": "{winner} ist Monsterjäger der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:soul_fire_flame", "days": 5},
+            {"type": "item", "item": "minecraft:emerald", "amount": 5},
+            {"type": "announcement", "text": "{winner} ist Monsterjäger der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Alle besiegten Mobs zählen, auch Tiere."
+    },
+    {
+      "id": "skelettjaeger",
+      "name": "Skelettjäger",
+      "description": "Besiege als Erste oder Erster 25 Skelette.",
+      "category": "kampf",
+      "difficulty": "leicht",
+      "icon": "mdi:skull",
+      "recommended_duration": {"days": 2},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "skelette", "name": "Skelette besiegen", "metric": "mobs_killed", "material": "minecraft:skeleton", "target": 25, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "skelettjaeger",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:arrow", "amount": 64},
+            {"type": "xp_levels", "levels": 5},
+            {"type": "announcement", "text": "{winner} ist Skelettjäger!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 16},
+            {"type": "item", "item": "minecraft:coal", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist Skelettjäger!"}
+          ],
+          [
+            {"type": "title", "title": "Skelettjäger"},
+            {"type": "item", "item": "minecraft:iron_ingot", "amount": 12},
+            {"type": "announcement", "text": "{winner} ist Skelettjäger!"}
+          ]
+        ]
+      },
+      "login_text": "Skelette findest du nachts und in Höhlen."
+    },
+    {
+      "id": "dorfretter",
+      "name": "Dorfretter",
+      "description": "Wehre als Erste oder Erster einen Überfall auf ein Dorf ab (Raid gewinnen).",
+      "category": "kampf",
+      "difficulty": "schwer",
+      "icon": "mdi:shield-home",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "raid", "name": "Überfall abwehren", "metric": "raids_won", "target": 1, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "dorfretter",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:totem_of_undying", "amount": 1},
+            {"type": "xp_levels", "levels": 20},
+            {"type": "announcement", "text": "{winner} hat das Dorf gerettet!"}
+          ],
+          [
+            {"type": "title", "title": "Dorfretter"},
+            {"type": "item", "item": "minecraft:emerald", "amount": 16},
+            {"type": "announcement", "text": "{winner} hat das Dorf gerettet!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:heart", "days": 7},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 4},
+            {"type": "announcement", "text": "{winner} hat das Dorf gerettet!"}
+          ]
+        ]
+      },
+      "login_text": "Ein Überfall startet, wenn du mit Unheil-Effekt in ein Dorf kommst."
+    },
+    {
+      "id": "fackeltraeger",
+      "name": "Fackelträger",
+      "description": "Setze als Erste oder Erster 150 Fackeln. Wer Höhlen und Wege ausleuchtet, hält Monster fern.",
+      "category": "bauen",
+      "difficulty": "leicht",
+      "icon": "mdi:torch",
+      "recommended_duration": {"days": 2, "hours": 12},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "fackeln", "name": "Fackeln setzen", "metric": "blocks_placed", "material": "minecraft:torch", "target": 150, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "fackeltraeger",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:coal", "amount": 32},
+            {"type": "xp_levels", "levels": 4},
+            {"type": "announcement", "text": "{winner} ist der Fackelträger des Wochenendes!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:torch", "amount": 64},
+            {"type": "item", "item": "minecraft:bread", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist der Fackelträger des Wochenendes!"}
+          ],
+          [
+            {"type": "title", "title": "Fackelträger"},
+            {"type": "item", "item": "minecraft:iron_ingot", "amount": 10},
+            {"type": "announcement", "text": "{winner} ist der Fackelträger des Wochenendes!"}
+          ]
+        ]
+      },
+      "login_text": "Gezählt werden gesetzte Fackeln."
+    },
+    {
+      "id": "steinmetz",
+      "name": "Steinmetz",
+      "description": "Wer in einer Woche die meisten Steinziegel verbaut, gewinnt. Richtwert für den Fortschrittsbalken: 300 gesetzte Steinziegel.",
+      "category": "bauen",
+      "difficulty": "mittel",
+      "icon": "mdi:wall",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "ziegel",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "ziegel", "name": "Steinziegel setzen", "metric": "blocks_placed", "material": "minecraft:stone_bricks", "target": 300, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "steinmetz",
+        "pool": [
+          [
+            {"type": "title", "title": "Steinmetz"},
+            {"type": "item", "item": "minecraft:iron_ingot", "amount": 24},
+            {"type": "announcement", "text": "{winner} ist Steinmetz der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:gold_ingot", "amount": 8},
+            {"type": "xp_levels", "levels": 10},
+            {"type": "announcement", "text": "{winner} ist Steinmetz der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:crit", "days": 5},
+            {"type": "item", "item": "minecraft:emerald", "amount": 4},
+            {"type": "announcement", "text": "{winner} ist Steinmetz der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Nur gesetzte Steinziegel zählen."
+    },
+    {
+      "id": "aufforster",
+      "name": "Aufforster",
+      "description": "Pflanze 40 Eichen-Setzlinge. Alle, die es schaffen, bekommen die Belohnung.",
+      "category": "bauen",
+      "difficulty": "leicht",
+      "icon": "mdi:tree-outline",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "individual_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "setzlinge", "name": "Eichen-Setzlinge pflanzen", "metric": "blocks_placed", "material": "minecraft:oak_sapling", "target": 40, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "aufforster",
+        "pool": [
+          [
+            {"type": "xp_levels", "levels": 6},
+            {"type": "item", "item": "minecraft:bread", "amount": 16},
+            {"type": "announcement", "text": "Aufgeforstet haben: {winner}"}
+          ],
+          [
+            {"type": "title", "title": "Aufforster"},
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 12},
+            {"type": "announcement", "text": "Aufgeforstet haben: {winner}"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:happy_villager", "days": 5},
+            {"type": "item", "item": "minecraft:emerald", "amount": 3},
+            {"type": "announcement", "text": "Aufgeforstet haben: {winner}"}
+          ]
+        ]
+      },
+      "login_text": "Jeder gepflanzte Setzling zählt, auch wenn er wieder abgebaut wird."
+    },
+    {
+      "id": "seefahrer",
+      "name": "Seefahrer",
+      "description": "Fahre als Erste oder Erster 3.000 m mit dem Boot.",
+      "category": "entdecken",
+      "difficulty": "mittel",
+      "icon": "mdi:sail-boat",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "boot", "name": "Bootfahren", "metric": "boat", "target": 3000, "unit": "m"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "seefahrer",
+        "pool": [
+          [
+            {"type": "title", "title": "Seefahrer"},
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist Seefahrer der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:ender_pearl", "amount": 2},
+            {"type": "xp_levels", "levels": 8},
+            {"type": "announcement", "text": "{winner} ist Seefahrer der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:glow", "days": 5},
+            {"type": "item", "item": "minecraft:emerald", "amount": 4},
+            {"type": "announcement", "text": "{winner} ist Seefahrer der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Nur Fahrten im Boot zählen."
+    },
+    {
+      "id": "tiefseetaucher",
+      "name": "Tiefseetaucher",
+      "description": "Schwimme 1.500 m und laufe 500 m über den Meeresgrund. Wer beide Ziele zuerst erreicht, gewinnt.",
+      "category": "entdecken",
+      "difficulty": "mittel",
+      "icon": "mdi:diving-scuba",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "schwimmen", "name": "Schwimmen", "metric": "swim", "target": 1500, "unit": "m"},
+        {"id": "grund", "name": "Unter Wasser gehen", "metric": "walk_under_water", "target": 500, "unit": "m"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "tiefseetaucher",
+        "pool": [
+          [
+            {"type": "xp_levels", "levels": 12},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 2},
+            {"type": "announcement", "text": "{winner} ist Tiefseetaucher der Woche!"}
+          ],
+          [
+            {"type": "title", "title": "Tiefseetaucher"},
+            {"type": "item", "item": "minecraft:emerald", "amount": 5},
+            {"type": "announcement", "text": "{winner} ist Tiefseetaucher der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:enchant", "days": 5},
+            {"type": "item", "item": "minecraft:diamond", "amount": 1},
+            {"type": "announcement", "text": "{winner} ist Tiefseetaucher der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Tipp: Ein Trank der Wasseratmung hilft."
+    },
+    {
+      "id": "reiter",
+      "name": "Reiter",
+      "description": "Reite als Erste oder Erster 4.000 m auf einem Pferd.",
+      "category": "entdecken",
+      "difficulty": "leicht",
+      "icon": "mdi:horse-variant",
+      "recommended_duration": {"days": 2, "hours": 12},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "reiten", "name": "Reiten", "metric": "horse", "target": 4000, "unit": "m"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "reiter",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:saddle", "amount": 1},
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist Reiter des Wochenendes!"}
+          ],
+          [
+            {"type": "title", "title": "Reiter"},
+            {"type": "xp_levels", "levels": 6},
+            {"type": "announcement", "text": "{winner} ist Reiter des Wochenendes!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:lead", "amount": 3},
+            {"type": "item", "item": "minecraft:name_tag", "amount": 2},
+            {"type": "announcement", "text": "{winner} ist Reiter des Wochenendes!"}
+          ]
+        ]
+      },
+      "login_text": "Nur Strecken auf dem Pferd zählen."
+    },
+    {
+      "id": "tierzuechter",
+      "name": "Tierzüchter",
+      "description": "Züchte als Erste oder Erster 20 Tiere.",
+      "category": "ueberleben",
+      "difficulty": "leicht",
+      "icon": "mdi:cow",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "zucht", "name": "Tiere züchten", "metric": "animals_bred", "target": 20, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "tierzuechter",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:cake", "amount": 1},
+            {"type": "xp_levels", "levels": 6},
+            {"type": "announcement", "text": "{winner} ist Tierzüchter der Woche!"}
+          ],
+          [
+            {"type": "title", "title": "Tierzüchter"},
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist Tierzüchter der Woche!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:name_tag", "amount": 3},
+            {"type": "item", "item": "minecraft:lead", "amount": 4},
+            {"type": "announcement", "text": "{winner} ist Tierzüchter der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Jede erfolgreiche Zucht zählt."
+    },
+    {
+      "id": "handelsprofi",
+      "name": "Handelsprofi",
+      "description": "Wer in einer Woche am häufigsten mit Dorfbewohnern handelt, gewinnt. Richtwert für den Fortschrittsbalken: 25 Handel.",
+      "category": "ueberleben",
+      "difficulty": "mittel",
+      "icon": "mdi:handshake",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "handel",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "handel", "name": "Handel mit Dorfbewohnern", "metric": "villager_trades", "target": 25, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "handelsprofi",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:emerald", "amount": 8},
+            {"type": "xp_levels", "levels": 8},
+            {"type": "announcement", "text": "{winner} ist Handelsprofi der Woche!"}
+          ],
+          [
+            {"type": "title", "title": "Handelsprofi"},
+            {"type": "item", "item": "minecraft:gold_ingot", "amount": 10},
+            {"type": "announcement", "text": "{winner} ist Handelsprofi der Woche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:happy_villager", "days": 5},
+            {"type": "item", "item": "minecraft:book", "amount": 8},
+            {"type": "announcement", "text": "{winner} ist Handelsprofi der Woche!"}
+          ]
+        ]
+      },
+      "login_text": "Jeder abgeschlossene Handel zählt."
+    },
+    {
+      "id": "kochkuenstler",
+      "name": "Kochkünstler",
+      "description": "Backe als Erste oder Erster 3 Kuchen.",
+      "category": "ueberleben",
+      "difficulty": "leicht",
+      "icon": "mdi:cake-variant",
+      "recommended_duration": {"days": 4},
+      "winner_mode": "first_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "kuchen", "name": "Kuchen herstellen", "metric": "items_crafted", "material": "minecraft:cake", "target": 3, "unit": "Stück"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "kochkuenstler",
+        "pool": [
+          [
+            {"type": "item", "item": "minecraft:cookie", "amount": 32},
+            {"type": "xp_levels", "levels": 5},
+            {"type": "announcement", "text": "{winner} ist Kochkünstler!"}
+          ],
+          [
+            {"type": "title", "title": "Kochkünstler"},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 2},
+            {"type": "announcement", "text": "{winner} ist Kochkünstler!"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:bread", "amount": 32},
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 16},
+            {"type": "announcement", "text": "{winner} ist Kochkünstler!"}
+          ]
+        ]
+      },
+      "login_text": "Du brauchst Milch, Zucker, Eier und Weizen."
+    },
+    {
+      "id": "tagesspieler",
+      "name": "Tagesspieler",
+      "description": "Spiele an einem Tag mindestens 2 Stunden. Alle, die es schaffen, bekommen die Belohnung.",
+      "category": "zeit",
+      "difficulty": "leicht",
+      "icon": "mdi:clock-outline",
+      "recommended_duration": {"days": 1},
+      "winner_mode": "individual_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "spielzeit", "name": "Spielzeit", "metric": "play_time", "target": 2, "unit": "h"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "tagesspieler",
+        "pool": [
+          [
+            {"type": "xp_levels", "levels": 4},
+            {"type": "item", "item": "minecraft:bread", "amount": 16},
+            {"type": "announcement", "text": "Heute dabei: {winner}"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:cooked_beef", "amount": 12},
+            {"type": "item", "item": "minecraft:torch", "amount": 32},
+            {"type": "announcement", "text": "Heute dabei: {winner}"}
+          ],
+          [
+            {"type": "item", "item": "minecraft:golden_carrot", "amount": 8},
+            {"type": "item", "item": "minecraft:cookie", "amount": 16},
+            {"type": "announcement", "text": "Heute dabei: {winner}"}
+          ]
+        ]
+      },
+      "login_text": "Die Spielzeit zählt auch, wenn du still stehst."
+    },
+    {
+      "id": "wochenend_dauerspieler",
+      "name": "Wochenend-Dauerspieler",
+      "description": "Spiele am Wochenende mindestens 6 Stunden. Alle, die es schaffen, bekommen die Belohnung.",
+      "category": "zeit",
+      "difficulty": "mittel",
+      "icon": "mdi:timer-sand",
+      "recommended_duration": {"days": 2, "hours": 12},
+      "winner_mode": "individual_completion",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "spielzeit", "name": "Spielzeit", "metric": "play_time", "target": 6, "unit": "h"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "wochenend_dauerspieler",
+        "pool": [
+          [
+            {"type": "xp_levels", "levels": 10},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 2},
+            {"type": "announcement", "text": "Wochenendhelden: {winner}"}
+          ],
+          [
+            {"type": "title", "title": "Wochenendheld"},
+            {"type": "item", "item": "minecraft:emerald", "amount": 3},
+            {"type": "announcement", "text": "Wochenendhelden: {winner}"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:note", "days": 3},
+            {"type": "item", "item": "minecraft:cake", "amount": 1},
+            {"type": "announcement", "text": "Wochenendhelden: {winner}"}
+          ]
+        ]
+      },
+      "login_text": "Die Spielzeit zählt auch, wenn du still stehst."
+    },
+    {
+      "id": "ferien_dauerbrenner",
+      "name": "Ferien-Dauerbrenner",
+      "description": "Wer in der Ferienwoche am längsten spielt, gewinnt. Richtwert für den Fortschrittsbalken: 30 Stunden Spielzeit.",
+      "category": "zeit",
+      "difficulty": "schwer",
+      "icon": "mdi:fire",
+      "recommended_duration": {"days": 7},
+      "winner_mode": "highest_value_at_end",
+      "ranking_objective_id": "spielzeit",
+      "end_mode": "duration",
+      "objectives": [
+        {"id": "spielzeit", "name": "Spielzeit", "metric": "play_time", "target": 30, "unit": "h"}
+      ],
+      "rewards": {
+        "selection": "round_robin",
+        "rotation_key": "ferien_dauerbrenner",
+        "pool": [
+          [
+            {"type": "title", "title": "Dauerbrenner"},
+            {"type": "item", "item": "minecraft:diamond", "amount": 2},
+            {"type": "xp_levels", "levels": 15},
+            {"type": "announcement", "text": "{winner} ist Dauerbrenner der Ferienwoche!"}
+          ],
+          [
+            {"type": "temp_perk", "perk": "fly", "days": 3},
+            {"type": "item", "item": "minecraft:emerald", "amount": 6},
+            {"type": "announcement", "text": "{winner} ist Dauerbrenner der Ferienwoche!"}
+          ],
+          [
+            {"type": "particle_trail", "particle": "minecraft:flame", "days": 7},
+            {"type": "item", "item": "minecraft:golden_apple", "amount": 4},
+            {"type": "announcement", "text": "{winner} ist Dauerbrenner der Ferienwoche!"}
+          ]
+        ]
+      },
+      "login_text": "Die Spielzeit zählt auch, wenn du still stehst."
+    }
+  ],
+  "packages": [
+    {
+      "id": "probewoche",
+      "name": "Probewoche",
+      "description": "Beispielpaket: drei Vorlagen parallel für eine Woche (Erzbaron mit 128 Erzen).",
+      "duration": {"days": 7},
+      "templates": [
+        {"template_id": "weitwanderer"},
+        {"template_id": "erzbaron", "overrides": {"target_value": 128}},
+        {"template_id": "nachtwache"}
+      ]
+    },
+    {
+      "id": "wochenende",
+      "name": "Wochenende",
+      "description": "Drei entspannte Challenges von Freitagabend bis Sonntag: angeln, Fackeln setzen und gemeinsam spielen.",
+      "duration": {"days": 2, "hours": 12},
+      "templates": [
+        {"template_id": "angler"},
+        {"template_id": "fackeltraeger"},
+        {"template_id": "wochenend_dauerspieler"}
+      ]
+    },
+    {
+      "id": "ferienwoche",
+      "name": "Ferienwoche",
+      "description": "Fünf Challenges parallel für eine ganze Woche: laufen, kämpfen, pflanzen, züchten und Dauerbrenner. Die Ziele sind für eine Woche etwas höher gesetzt.",
+      "duration": {"days": 7},
+      "templates": [
+        {"template_id": "weitwanderer", "overrides": {"target_value": 8, "target_unit": "km"}},
+        {"template_id": "monsterjaeger", "overrides": {"target_value": 250}},
+        {"template_id": "aufforster", "overrides": {"target_value": 80}},
+        {"template_id": "tierzuechter", "overrides": {"target_value": 30}},
+        {"template_id": "ferien_dauerbrenner", "overrides": {"target_value": 40}}
+      ]
+    },
+    {
+      "id": "dauerrotation",
+      "name": "Dauerrotation",
+      "description": "Drei kurze Tages-Challenges. Wird das Paket jeden Tag neu gestartet, wechselt die Belohnung jeder Vorlage reihum; der Zähler bleibt über Neustarts erhalten.",
+      "duration": {"days": 1},
+      "templates": [
+        {"template_id": "tagesspieler"},
+        {"template_id": "sprintkoenig"},
+        {"template_id": "angler", "overrides": {"target_value": 12}}
+      ]
+    }
+  ]
+}

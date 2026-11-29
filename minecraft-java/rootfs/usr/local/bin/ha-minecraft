@@ -11,10 +11,13 @@ SERVER_PID=""
 BACKUP_LOOP_PID=""
 AUTOPAUSE_PID=""
 PAPER_LEGACY_CLEANUP_PID=""
+CHALLENGE_BRIDGE_PID=""
 MQTT_EXPORTER_PID=""
 PLUGIN_BROWSER_PID=""
 PLAYIT_PID=""
 STOPPING="FALSE"
+CHALLENGE_LAST_POLL=0
+CHALLENGE_POLL_INTERVAL_SECONDS=10
 LEVEL_NAME=""
 SERVER_TYPE=""
 COMMAND_DIR="${MINECRAFT_COMMAND_DIR:-/tmp/ha-minecraft-commands}"
@@ -236,100 +239,116 @@ build_plugin_list() {
   [[ -n "${custom_urls}" ]] && printf '%s\n' "${custom_urls}"
 }
 
-resolve_level_name() {
-  local slot="$1"
-  local custom_name="$2"
-  local selected
-
-  case "${slot}" in
-    CUSTOM|"")
-      selected="${custom_name}"
-      ;;
-    WORLD_1)
-      selected="$(opt world_1_name world)"
-      ;;
-    WORLD_2)
-      selected="$(opt world_2_name creative)"
-      ;;
-    WORLD_3)
-      selected="$(opt world_3_name test)"
-      ;;
-    *)
-      fail "Unknown world_slot: ${slot}"
-      ;;
-  esac
-
-  selected="${selected//$'\r'/}"
-  selected="${selected## }"
-  selected="${selected%% }"
-  [[ -n "${selected}" ]] || fail "Selected world name must not be empty"
-  printf '%s\n' "${selected}"
+managed_plugin_slugs() {
+  printf 'luckperms\n'
+  printf 'tab-was-taken\n'
 }
 
-resolve_server_owner() {
-  local slot="$1"
-  local fallback_owner="$2"
-  local selected
+prepare_luckperms_storage_config() {
+  local config_dir config_file
+  [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
+  config_dir="${MC_DATA_DIR}/plugins/LuckPerms"
+  config_file="${config_dir}/config.yml"
+  mkdir -p "${config_dir}"
+  if python3 - "${config_file}" <<'PY'
+import re
+import sys
+from pathlib import Path
 
-  case "${slot}" in
-    WORLD_1)
-      selected="$(opt world_1_owner '')"
-      ;;
-    WORLD_2)
-      selected="$(opt world_2_owner '')"
-      ;;
-    WORLD_3)
-      selected="$(opt world_3_owner '')"
-      ;;
-    CUSTOM|"")
-      selected="${fallback_owner}"
-      ;;
-    *)
-      fail "Unknown world_slot: ${slot}"
-      ;;
-  esac
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+changed = False
 
-  selected="${selected//$'\r'/}"
-  selected="${selected## }"
-  selected="${selected%% }"
-  if [[ -n "${selected}" ]]; then
-    printf '%s\n' "${selected}"
+if not re.search(r"(?mi)^\s*storage-method\s*:", text):
+    text = text + ("" if not text or text.endswith("\n") else "\n") + "storage-method: yaml\n"
+    changed = True
+
+if re.search(r"(?mi)^\s*log-notify\s*:", text):
+    new_text = re.sub(r"(?mi)^(\s*log-notify\s*:\s*).*$", r"\1false", text, count=1)
+    changed = changed or new_text != text
+    text = new_text
+else:
+    text = text + ("" if not text or text.endswith("\n") else "\n") + "log-notify: false\n"
+    changed = True
+
+if changed:
+    path.write_text(text, encoding="utf-8")
+print("changed" if changed else "unchanged")
+PY
+  then
+    log "permissions" "Prepared LuckPerms config for YAML storage when unset and disabled chat log notifications"
   else
-    printf '%s\n' "${fallback_owner}"
+    log "permissions" "Could not update LuckPerms config; continuing"
   fi
 }
 
-resolve_server_name() {
-  local slot="$1"
-  local fallback_name="$2"
-  local selected
+prepare_tab_title_config() {
+  local config_dir config_file
+  [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
+  config_dir="${MC_DATA_DIR}/plugins/TAB"
+  config_file="${config_dir}/config.yml"
+  mkdir -p "${config_dir}"
+  if python3 - "${config_file}" <<'PY'
+import sys
+from pathlib import Path
 
-  case "${slot}" in
-    WORLD_1)
-      selected="$(opt world_1_server_name '')"
-      ;;
-    WORLD_2)
-      selected="$(opt world_2_server_name '')"
-      ;;
-    WORLD_3)
-      selected="$(opt world_3_server_name '')"
-      ;;
-    CUSTOM|"")
-      selected="${fallback_name}"
-      ;;
-    *)
-      fail "Unknown world_slot: ${slot}"
-      ;;
-  esac
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
-  selected="${selected//$'\r'/}"
-  selected="${selected## }"
-  selected="${selected%% }"
-  if [[ -n "${selected}" ]]; then
-    printf '%s\n' "${selected}"
+path = Path(sys.argv[1])
+if yaml is None:
+    raise SystemExit(1)
+
+data = {}
+if path.is_file():
+    with path.open("r", encoding="utf-8-sig") as handle:
+        loaded = yaml.safe_load(handle) or {}
+    if isinstance(loaded, dict):
+        data = loaded
+
+belowname = data.get("belowname-objective")
+if not isinstance(belowname, dict):
+    belowname = {}
+    data["belowname-objective"] = belowname
+
+desired = {"enabled": False}
+changed = False
+for key, value in desired.items():
+    if belowname.get(key) != value:
+        belowname[key] = value
+        changed = True
+
+if changed or not path.is_file():
+    with path.open("w", encoding="utf-8") as handle:
+        yaml.safe_dump(data, handle, allow_unicode=True, default_flow_style=False, sort_keys=False)
+print("changed" if changed else "unchanged")
+PY
+  then
+    log "plugins" "Disabled TAB belowname objective; Challenge titles use the Minecraft below_name scoreboard"
   else
-    printf '%s\n' "${fallback_name}"
+    log "plugins" "Could not prepare TAB belowname config; continuing"
   fi
+}
+
+resolve_active_world_json() {
+  world_manager_command resolve \
+    --options-file "${PERSISTENT_OPTIONS_YAML}" \
+    --data-dir "${MC_DATA_DIR}"
+}
+
+load_active_world_runtime() {
+  local world_json
+  world_json="$(resolve_active_world_json)" || { log "error" "Could not resolve active world" >&2; return 1; }
+  ACTIVE_WORLD_ID="$(printf '%s\n' "${world_json}" | jq -r '.id // ""')"
+  LEVEL_NAME="$(printf '%s\n' "${world_json}" | jq -r '.folder // ""')"
+  ACTIVE_WORLD_PATH="$(printf '%s\n' "${world_json}" | jq -r '.path // ""')"
+  SERVER_OWNER="$(printf '%s\n' "${world_json}" | jq -r '.owner // ""')"
+  ACTIVE_WORLD_SOURCE="$(printf '%s\n' "${world_json}" | jq -r '.source // "dynamic"')"
+  SERVER_NAME="$(printf '%s\n' "${world_json}" | jq -r '.display_name // ""')"
+  [[ -n "${LEVEL_NAME}" ]] || fail "Active world folder must not be empty"
+  [[ -n "${SERVER_NAME}" ]] || SERVER_NAME="$(opt server_name Familienserver)"
 }
 
 server_is_running() {
@@ -369,10 +388,10 @@ online_player_count() {
     MINECRAFT_DATA_DIR="${MC_DATA_DIR}" \
     MINECRAFT_ADDON_CONFIG="${PERSISTENT_OPTIONS_YAML}" \
     python3 /usr/local/share/ha-minecraft/home-assistant/minecraft_server_sensor.py 2>/dev/null \
-      | jq -r '.players_online // 0' 2>/dev/null \
-      || printf '999\n'
+      | jq -r '.players_online | if type == "number" then if . >= 0 and floor == . then . else "unknown" end else "unknown" end' 2>/dev/null \
+      || printf 'unknown\n'
   )"
-  [[ "${count}" =~ ^[0-9]+$ ]] || count="999"
+  [[ "${count}" =~ ^[0-9]+$ ]] || count="unknown"
   printf '%s\n' "${count}"
 }
 
@@ -381,6 +400,10 @@ disruptive_action_allowed() {
   local players
   [[ "${BLOCK_DISRUPTIVE_ACTIONS_WHEN_PLAYERS_ONLINE}" == "TRUE" ]] || return 0
   players="$(online_player_count)"
+  if [[ "${players}" == "unknown" ]]; then
+    log "control" "Blocked ${action}; player count is unknown"
+    return 1
+  fi
   if (( players > 0 )); then
     log "control" "Blocked ${action}; ${players} player(s) online"
     return 1
@@ -392,9 +415,11 @@ stop_support_loops() {
   [[ -n "${BACKUP_LOOP_PID}" ]] && kill "${BACKUP_LOOP_PID}" 2>/dev/null || true
   [[ -n "${AUTOPAUSE_PID}" ]] && kill "${AUTOPAUSE_PID}" 2>/dev/null || true
   [[ -n "${PAPER_LEGACY_CLEANUP_PID}" ]] && kill "${PAPER_LEGACY_CLEANUP_PID}" 2>/dev/null || true
+  [[ -n "${CHALLENGE_BRIDGE_PID}" ]] && kill "${CHALLENGE_BRIDGE_PID}" 2>/dev/null || true
   BACKUP_LOOP_PID=""
   AUTOPAUSE_PID=""
   PAPER_LEGACY_CLEANUP_PID=""
+  CHALLENGE_BRIDGE_PID=""
 }
 
 backup_loop() {
@@ -422,6 +447,18 @@ autopause_loop() {
     else
       empty_since=""
     fi
+  done
+}
+
+challenge_bridge_loop() {
+  local state_file="${MC_DATA_DIR}/challenges/.challenge-command-log-offset"
+  while sleep 2; do
+    [[ "${STOPPING}" == "TRUE" ]] && break
+    server_is_running || break
+    while IFS= read -r command; do
+      [[ -n "${command}" ]] || continue
+      rcon_cmd "${command}" || true
+    done < <(python3 "${LIB_DIR}/challenge_bridge.py" "${MC_DATA_DIR}" "${state_file}" 2>/dev/null || true)
   done
 }
 
@@ -584,7 +621,6 @@ load_options() {
   MQTT_STATUS_INTERVAL="$(opt mqtt_status_interval 30)"
   PLAYIT_ENABLED="$(bool_opt playit_enabled false)"
   PLAYIT_SECRET="$(opt playit_secret '')"
-  WORLD_SLOT="$(opt world_slot CUSTOM)"
   ALLOW_CREATE_WORLDS="$(bool_opt allow_create_worlds true)"
 }
 
@@ -595,14 +631,14 @@ configure_server_environment() {
 
   prepare_data_dir
   run_migration
-  LEVEL_NAME="$(resolve_level_name "${WORLD_SLOT}" "$(opt level_name world)")"
+  load_active_world_runtime || return 1
   if CANONICAL_LEVEL_NAME="$(canonical_media_world_name "${LEVEL_NAME}")"; then
     if [[ "${CANONICAL_LEVEL_NAME}" != "${LEVEL_NAME}" ]]; then
       log "init" "Using existing world '${CANONICAL_LEVEL_NAME}' for configured name '${LEVEL_NAME}'"
       LEVEL_NAME="${CANONICAL_LEVEL_NAME}"
     fi
   fi
-  link_data_storage "${LEVEL_NAME}" "${SERVER_TYPE}" "${ALLOW_CREATE_WORLDS}"
+  link_data_storage "${LEVEL_NAME}" "${SERVER_TYPE}" "${ALLOW_CREATE_WORLDS}" || return 1
 
   export EULA="TRUE"
   export TYPE="${SERVER_TYPE}"
@@ -610,7 +646,7 @@ configure_server_environment() {
   export INIT_MEMORY="${MEMORY_INITIAL}"
   export MAX_MEMORY="${MEMORY_MAX}"
   export MEMORY=""
-  export SERVER_NAME="$(resolve_server_name "${WORLD_SLOT}" "$(opt server_name Familienserver)")"
+  export SERVER_NAME
   export MOTD="$(opt motd 'Willkommen auf unserem Minecraft-Server')"
   export LEVEL="${LEVEL_NAME}"
   export SEED="$(opt level_seed '')"
@@ -628,18 +664,17 @@ configure_server_environment() {
   export FORCE_GAMEMODE="$(bool_opt force_gamemode false)"
   export ENABLE_WHITELIST="$(bool_opt white_list_enabled false)"
   export WHITELIST="$(opt whitelist '')"
-  SERVER_OWNER="$(resolve_server_owner "${WORLD_SLOT}" "$(opt server_owner '')")"
   export OPS="$(combine_csv "${SERVER_OWNER}" "$(opt ops '')")"
-  if [[ "${PLUGINS_ENABLED}" == "TRUE" || -n "$(opt modrinth_plugins '')" || -n "$(opt plugin_urls '')" ]]; then
-    if [[ "${SERVER_TYPE}" == "VANILLA" ]]; then
+  if [[ "${SERVER_TYPE}" == "VANILLA" ]]; then
+    if [[ "${PLUGINS_ENABLED}" == "TRUE" || -n "$(opt modrinth_plugins '')" || -n "$(opt plugin_urls '')" ]]; then
       log "plugins" "Plugins are only supported with PAPER or PURPUR; ignoring plugin options for VANILLA"
-      export PLUGINS=""
-    else
-      export PLUGINS="$(build_plugin_list "${PLUGIN_PRESET}" "$(opt modrinth_plugins '')" "$(opt plugin_urls '')" "${MINECRAFT_VERSION}")"
-      export REMOVE_OLD_MODS="$(bool_opt remove_old_plugins false)"
     fi
-  else
     export PLUGINS=""
+  else
+    prepare_luckperms_storage_config
+    prepare_tab_title_config
+    export PLUGINS="$(build_plugin_list "${PLUGIN_PRESET}" "$(combine_lines "$(opt modrinth_plugins '')" "$(managed_plugin_slugs)")" "$(opt plugin_urls '')" "${MINECRAFT_VERSION}")"
+    export REMOVE_OLD_MODS="$(bool_opt remove_old_plugins false)"
   fi
   export ENFORCE_WHITELIST="$(bool_opt enforce_whitelist false)"
   export ALLOW_FLIGHT="$(bool_opt allow_flight false)"
@@ -663,9 +698,9 @@ configure_server_environment() {
 
   log "init" "Using server type ${SERVER_TYPE}"
   log "init" "Using Minecraft version ${MINECRAFT_VERSION}"
-  log "init" "Using world slot ${WORLD_SLOT}: ${LEVEL_NAME}"
+  log "init" "Using active world ${ACTIVE_WORLD_ID}: ${LEVEL_NAME} (${ACTIVE_WORLD_SOURCE})"
   log "init" "Using server name ${SERVER_NAME}"
-  [[ -n "${SERVER_OWNER}" ]] && log "init" "Server owner configured for ${WORLD_SLOT}"
+  [[ -n "${SERVER_OWNER}" ]] && log "init" "Server owner configured for ${ACTIVE_WORLD_ID}"
   log "init" "Java heap: Xms=${MEMORY_INITIAL}, Xmx=${MEMORY_MAX}"
 }
 
@@ -748,6 +783,23 @@ schedule_bedrock_post_start_check() {
     --delay 45 &
 }
 
+schedule_tab_post_start_setup() {
+  [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
+  [[ "${ENABLE_RCON}" == "TRUE" && -n "${RCON_PASSWORD}" ]] || return 0
+  (
+    local attempts=0
+    while server_is_running && (( attempts < 90 )); do
+      if rcon_cmd "tab reload" >/dev/null 2>&1; then
+        log "plugins" "Reloaded TAB after preparing Challenge title display"
+        return 0
+      fi
+      attempts=$((attempts + 1))
+      sleep 2
+    done
+    log "plugins" "TAB post-start setup could not reach TAB through RCON"
+  ) &
+}
+
 poll_security_runtime() {
   local now
   server_is_running || return 0
@@ -765,7 +817,29 @@ poll_security_runtime() {
     log "security" "Runtime security poll failed"
 }
 
+poll_challenge_progress() {
+  local now result message
+  server_is_running || return 0
+  [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]] || return 0
+  now="$(date +%s)"
+  if (( now - CHALLENGE_LAST_POLL < CHALLENGE_POLL_INTERVAL_SECONDS )); then
+    return 0
+  fi
+  CHALLENGE_LAST_POLL="${now}"
+  # scheduler_tick: start/end, stats, rewards, perk expiry and login messages (RCON via exported env).
+  result="$(python3 "${LIB_DIR}/challenge_machine.py" tick "${MC_DATA_DIR}" "${LEVEL_NAME}" 2>/dev/null)" || {
+    log "challenge" "Challenge tick failed"
+  }
+  while IFS= read -r message; do
+    [[ -n "${message}" ]] || continue
+    log "challenge" "${message}"
+  done < <(printf '%s\n' "${result:-}" | jq -r '.log[]? // empty' 2>/dev/null || true)
+  return 0
+}
+
 start_support_loops() {
+  # Bash background functions inherit locals too, even without export.
+  local HA_WORLD_OPERATION_LOCK_HELD=""
   if [[ "${ENABLE_AUTO_BACKUP}" == "TRUE" ]]; then
     backup_loop &
     BACKUP_LOOP_PID="$!"
@@ -775,6 +849,11 @@ start_support_loops() {
     log "autopause" "Idle shutdown enabled after ${AUTOPAUSE_TIMEOUT_SECONDS}s without players"
     autopause_loop &
     AUTOPAUSE_PID="$!"
+  fi
+  if [[ "${SERVER_TYPE}" == "PAPER" || "${SERVER_TYPE}" == "PURPUR" ]]; then
+    log "challenge" "Starting /challenge log responder"
+    challenge_bridge_loop &
+    CHALLENGE_BRIDGE_PID="$!"
   fi
 }
 
@@ -838,7 +917,19 @@ sys.exit(0 if zipfile.is_zipfile(path) else 1)
 PY
 }
 
+write_runtime_world() {
+  local folder="${1:-}" server_type="${2:-}"
+  local marker="${MC_DATA_DIR}/.runtime-world.json"
+  jq -n --arg folder "${folder}" --arg server_type "${server_type}" \
+    '{folder: $folder, server_type: $server_type}' > "${marker}.tmp" || return 1
+  mv "${marker}.tmp" "${marker}"
+}
+
 start_server() {
+  with_world_operation_lock start_server_locked
+}
+
+start_server_locked() {
   if server_is_running; then
     if [[ "$(control_state)" == "starting" ]]; then
       log "control" "Minecraft server start is already in progress"
@@ -849,8 +940,8 @@ start_server() {
   fi
 
   set_control_state "starting"
-  load_options
-  configure_server_environment
+  load_options || return 1
+  configure_server_environment || return 1
   cd "${MC_DATA_DIR}"
 
   maybe_backup_before_paper_world_migration
@@ -864,9 +955,12 @@ start_server() {
   prepare_bedrock_support
   prepare_security_support
   remove_corrupt_server_jars
+  write_runtime_world "${LEVEL_NAME}" "${SERVER_TYPE}" || return 1
+  RUNNING_SERVER_TYPE="${SERVER_TYPE}"
   /start &
   SERVER_PID="$!"
   schedule_bedrock_post_start_check
+  schedule_tab_post_start_setup
   start_support_loops
   paper_legacy_dimension_cleanup_loop &
   PAPER_LEGACY_CLEANUP_PID="$!"
@@ -874,6 +968,7 @@ start_server() {
 
 stop_server() {
   local reason="${1:-manual}"
+  local running_server_type="${RUNNING_SERVER_TYPE:-${SERVER_TYPE:-}}"
   if ! server_is_running; then
     log "control" "Minecraft server is already stopped"
     SERVER_PID=""
@@ -916,13 +1011,13 @@ stop_server() {
   SERVER_PID=""
   log "shutdown" "Server stopped cleanly"
   set_control_state "stopped"
-  [[ "${SERVER_TYPE}" == "VANILLA" && -n "${LEVEL_NAME}" ]] && sync_world_to_media "${LEVEL_NAME}"
+  if [[ "${running_server_type}" == "VANILLA" && -n "${LEVEL_NAME}" ]]; then
+    sync_world_to_media "${LEVEL_NAME}" || return 1
+  fi
+  write_runtime_world || return 1
 
-  if [[ "${BACKUP_ON_SHUTDOWN}" == "TRUE" ]]; then
-    if [[ "${reason}" == "world-switch" && "${BACKUP_ON_WORLD_SWITCH}" != "TRUE" ]]; then
-      log "backup" "Skipping shutdown backup during world switch"
-      return 0
-    fi
+  # World-switch backup is mandatory when enabled and owned by switch_world.
+  if [[ "${reason}" != "world-switch" && "${BACKUP_ON_SHUTDOWN}" == "TRUE" ]]; then
     local previous_rcon="${ENABLE_RCON}"
     ENABLE_RCON="FALSE"
     create_backup "shutdown" || log "shutdown" "Shutdown backup failed"
@@ -939,22 +1034,36 @@ restart_server() {
 }
 
 switch_world() {
+  if [[ -d "${RUNTIME_DATA_DIR}/.ha-world-operation-lock" ]]; then
+    log "control" "World action in progress; switch refused"
+    return 0
+  fi
+  with_world_operation_lock switch_world_locked "$1"
+}
+
+switch_world_locked() {
   local slot="$1"
-  case "${slot}" in
-    CUSTOM|WORLD_1|WORLD_2|WORLD_3)
-      ;;
-    *)
-      log "control" "Ignoring invalid world slot command: ${slot}"
-      return 0
-      ;;
-  esac
-  load_options
+  load_options || return 1
   disruptive_action_allowed "world switch" || return 0
-  mkdir -p "$(dirname "${DASHBOARD_COMMAND_YAML}")"
-  printf 'world_slot: %s\n' "${slot}" > "${DASHBOARD_COMMAND_YAML}"
-  log "control" "Switching Minecraft world slot to ${slot}"
-  load_options
-  restart_server "world-switch"
+  if ! world_manager_command check-activate \
+      --options-file "${PERSISTENT_OPTIONS_YAML}" \
+      --data-dir "${MC_DATA_DIR}" \
+      --world "${slot}" >/dev/null; then
+    log "control" "Ignoring invalid world command: ${slot}"
+    return 0
+  fi
+  log "control" "Switching Minecraft world to ${slot}"
+  stop_server "world-switch" || return 1
+  if [[ "${BACKUP_ON_WORLD_SWITCH}" == "TRUE" ]]; then
+    if ! create_backup "world-switch" "true"; then
+      log "control" "World switch aborted: required backup failed; previous world remains selected"
+      return 0
+    fi
+  fi
+  world_manager_command activate \
+    --options-file "${PERSISTENT_OPTIONS_YAML}" \
+    --data-dir "${MC_DATA_DIR}" --world "${slot}" >/dev/null || return 1
+  start_server
 }
 
 process_controller_commands() {
@@ -965,7 +1074,6 @@ process_controller_commands() {
     action="$(jq -r '.action // ""' "${command_file}" 2>/dev/null || true)"
     slot="$(jq -r '.slot // ""' "${command_file}" 2>/dev/null || true)"
     backup="$(jq -r '.backup // ""' "${command_file}" 2>/dev/null || true)"
-    rm -f "${command_file}"
     case "${action}" in
       start)
         start_server
@@ -978,6 +1086,21 @@ process_controller_commands() {
         ;;
       world_slot)
         switch_world "${slot}"
+        ;;
+      world.activate)
+        switch_world "${slot}"
+        ;;
+      world.scan|world.health)
+        load_options
+        world_manager_command reconcile --options-file "${PERSISTENT_OPTIONS_YAML}" --data-dir "${MC_DATA_DIR}" >/dev/null || log "control" "World scan failed"
+        load_options
+        ;;
+      world.backup)
+        load_options
+        create_backup "${slot:+manual-${slot}}" "true" || log "backup" "World backup failed"
+        ;;
+      world.create|world.update|world.clone|world.import|world.export|world.archive|world.restore|world.delete)
+        log "control" "World action ${action} is managed through the Ingress world panel"
         ;;
       backup_now)
         load_options
@@ -1014,6 +1137,7 @@ process_controller_commands() {
         log "control" "Ignoring unknown controller command: ${action}"
         ;;
     esac
+    rm -f "${command_file}"
   done
 }
 
@@ -1053,13 +1177,22 @@ reap_server_if_exited() {
   set -e
   SERVER_PID=""
   stop_support_loops
-  set_control_state "stopped"
+  set_control_state "error"
   [[ "${STOPPING}" == "TRUE" ]] || log "init" "Minecraft server exited with code ${exit_code}; controller remains running"
+}
+
+update_controller_readiness() {
+  if [[ "$(control_state)" == "error" || "${STOPPING}" == "TRUE" ]]; then
+    rm -f "${READY_FILE}"
+  else
+    touch "${READY_FILE}"
+  fi
 }
 
 shutdown_controller() {
   [[ "${STOPPING}" == "TRUE" ]] && return 0
   STOPPING="TRUE"
+  update_controller_readiness
   stop_server "addon-stop"
   stop_playit_agent
   [[ -n "${MQTT_EXPORTER_PID}" ]] && kill "${MQTT_EXPORTER_PID}" 2>/dev/null || true
@@ -1083,13 +1216,15 @@ if [[ "${SERVER_AUTOSTART}" == "TRUE" ]]; then
 else
   log "control" "Controller is running; Minecraft autostart is disabled"
 fi
-touch "${READY_FILE}"
+update_controller_readiness
 log "control" "Controller ready"
 
 while true; do
   process_controller_commands
   reap_server_if_exited
+  update_controller_readiness
   reap_playit_if_exited
   poll_security_runtime
+  poll_challenge_progress
   sleep 1
 done

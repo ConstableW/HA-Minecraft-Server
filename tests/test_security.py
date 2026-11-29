@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-import importlib.util
+import importlib
+import io
+import json
+import sys
 import tempfile
 import unittest
 import zipfile
+from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 try:
     import yaml
@@ -15,24 +20,27 @@ ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "minecraft-java" / "rootfs" / "usr" / "local" / "lib" / "ha-minecraft"
 
 
-def load_module(name):
-    spec = importlib.util.spec_from_file_location(name, LIB / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+# Import dependencies first so their ImportErrors cannot be swallowed by the
+# production modules' optional-import fallbacks.
+sys.path.insert(0, str(LIB))
+options_config = importlib.import_module("options_config")
+world_manager = importlib.import_module("world_manager")
+security = importlib.import_module("security")
 
-
-security = load_module("security")
-options_config = load_module("options_config")
+plugin_browser = importlib.import_module("plugin_browser")
 
 
 def base_options():
     options = options_config.PACKAGED_DEFAULTS.copy()
-    options.update({"server_type": "PAPER", "level_name": "world"})
+    options.update({"server_type": "PAPER", "active_world": "world", "level_name": "world"})
     return options
 
 
 class SecurityTests(unittest.TestCase):
+    def test_sibling_modules_are_loaded_without_fallbacks(self):
+        self.assertIs(security.world_manager, world_manager)
+        self.assertIs(world_manager.options_config, options_config)
+
     def test_defaults_include_security_center(self):
         self.assertIs(options_config.PACKAGED_DEFAULTS["security_enabled"], True)
         self.assertIs(options_config.PACKAGED_DEFAULTS["anti_xray_enabled"], True)
@@ -59,17 +67,23 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(data["anticheat"]["anti-xray"]["hidden-blocks"], ["custom_ore"])
             self.assertTrue(list(paths["backups"].glob("paper-world-defaults-*.yml")))
 
-    def test_anti_xray_uses_active_world_slot_and_does_not_create_missing_nether_override(self):
+    def test_anti_xray_uses_active_world_and_does_not_create_missing_nether_override(self):
         if yaml is None:
             self.skipTest("PyYAML is not installed in this local Python")
         with tempfile.TemporaryDirectory() as tmp:
             options = base_options()
-            options.update({"world_slot": "WORLD_2", "world_2_name": "Locotopia", "level_name": "chaos"})
+            options.update(
+                {
+                    "active_world": "locotopia",
+                    "level_name": "chaos",
+                    "worlds": [{"id": "locotopia", "folder": "Locotopia", "display_name": "Locotopia", "owner": ""}],
+                }
+            )
             paths = security.data_paths(tmp)
             result = security.configure_anti_xray(options, paths)
             self.assertEqual(result["active_world"], "Locotopia")
-            self.assertIn("config/paper-world-defaults.yml", result["config_files"])
-            self.assertNotIn("chaos/dimensions/minecraft/the_nether/paper-world.yml", result["config_files"])
+            self.assertIn(str(Path("config/paper-world-defaults.yml")), result["config_files"])
+            self.assertNotIn(str(Path("chaos/dimensions/minecraft/the_nether/paper-world.yml")), result["config_files"])
             self.assertFalse((paths["data"] / "Locotopia" / "dimensions" / "minecraft" / "the_nether" / "paper-world.yml").exists())
 
     def test_invalid_anti_xray_mode_falls_back(self):
@@ -150,6 +164,124 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(parsed["player"], "NachoLoco")
         self.assertEqual(parsed["check"], "Timer")
         self.assertEqual(parsed["violation_level"], 8)
+
+    def test_grim_log_event_parser_accepts_modern_alert_format(self):
+        parsed = security.parse_grim_violation_line(
+            "[11:52:33 INFO]: Grim » Dra3coca1_MC failed TickTimer (x42) type=flying, packets=1"
+        )
+        self.assertEqual(parsed["player"], "Dra3coca1_MC")
+        self.assertEqual(parsed["check"], "TickTimer")
+        self.assertEqual(parsed["violation_level"], 42)
+        self.assertEqual(parsed["details"]["type"], "flying")
+        self.assertEqual(parsed["details"]["packets"], "1")
+
+    def test_grim_log_event_parser_keeps_simulation_details(self):
+        parsed = security.parse_grim_violation_line(
+            "[13:10:10 INFO]: Grim Â» Dra3coca1_MC failed Simulation (x50) .080845 /gl 64"
+        )
+        self.assertEqual(parsed["player"], "Dra3coca1_MC")
+        self.assertEqual(parsed["check"], "Simulation")
+        self.assertEqual(parsed["violation_level"], 50)
+        self.assertEqual(parsed["details"]["offset"], ".080845")
+        self.assertEqual(parsed["details"]["gl"], "64")
+
+    def test_grim_score_uses_violation_delta_per_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            options = base_options()
+            first = security.record_grim_violation(
+                paths,
+                options,
+                {"player": "Dra3coca1_MC", "check": "GroundSpoof", "violation_level": 9, "details": {"claimed": "false"}},
+                "[11:51:23 INFO]: Grim » Dra3coca1_MC failed GroundSpoof (x9) claimed false",
+            )
+            second = security.record_grim_violation(
+                paths,
+                options,
+                {"player": "Dra3coca1_MC", "check": "GroundSpoof", "violation_level": 12, "details": {"claimed": "false"}},
+                "[11:52:23 INFO]: Grim » Dra3coca1_MC failed GroundSpoof (x12) claimed false",
+            )
+            self.assertTrue(first["recorded"])
+            self.assertTrue(second["recorded"])
+            self.assertLess(second["score_delta"], first["score_delta"])
+            status = security.grim_score_status(options, paths)
+            self.assertEqual(status["top_players"][0]["player"], "Dra3coca1_MC")
+            self.assertEqual(status["top_players"][0]["last_event"]["violation_level"], 12)
+            self.assertEqual(status["top_players"][0]["last_event"]["details"]["claimed"], "false")
+
+    def test_grim_player_reset_keeps_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            options = base_options()
+            security.record_grim_violation(
+                paths,
+                options,
+                {"player": "Dra3coca1_MC", "check": "TickTimer", "violation_level": 42},
+                "[11:52:33 INFO]: Grim » Dra3coca1_MC failed TickTimer (x42)",
+            )
+            security.reset_grim_player(paths, "Dra3coca1_MC", "both")
+            status = security.grim_score_status(options, paths)
+            self.assertEqual(status["top_players"][0]["score"], 0)
+            self.assertEqual(status["top_players"][0]["max_score"], 0)
+            events = security.get_security_events(paths, 10)
+            self.assertTrue(any(event.get("action") == "grim_violation" for event in events))
+            self.assertTrue(any(event.get("action") == "grim_both_score_reset" for event in events))
+
+    def test_autokick_default_is_disabled_and_normalizes_combinations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            config = security.read_autokick_config(paths)
+            self.assertFalse(config["security_autokick"]["enabled"])
+            self.assertEqual(
+                security.build_combination_key(["Reach", "aim", "Hitboxes", "Aim"]),
+                "Aim|Hitboxes|Reach",
+            )
+
+    def test_autokick_rule_persists_with_safe_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            security.ensure_combination_rule(paths, "Simulation")
+            config = security.read_autokick_config(paths)
+            rule = config["security_autokick"]["rules"]["Simulation"]
+            self.assertTrue(rule["enabled"])
+            self.assertFalse(rule["autokick"])
+            self.assertEqual(rule["rcon_alert_target"], "off")
+
+    def test_autokick_never_fires_from_score_without_enabled_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            options = base_options()
+            result = security.evaluate_combination_autokick(paths, options, "Miner", "Fly|Speed|Timer", "high", [])
+            self.assertFalse(result["executed"])
+            self.assertEqual(result["reason"], "global_autokick_disabled")
+
+    def test_autokick_matching_rule_kicks_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = security.data_paths(tmp)
+            options = base_options()
+            options.update({"enable_rcon": True, "rcon_password": "secret"})
+            config = security.read_autokick_config(paths)
+            config["security_autokick"]["enabled"] = True
+            config["security_autokick"]["rules"]["Fly|Speed|Timer"] = security.sanitize_autokick_rule(
+                {"autokick": True, "match_mode": "contains", "minimum_confidence": "high", "cooldown_seconds": 300}
+            )
+            security.write_autokick_config(paths, config)
+            calls = []
+            original = security.rcon_command
+            try:
+                def fake_rcon(_options, command):
+                    calls.append(command)
+                    if command == "list":
+                        return {"sent": True, "reason": "There are 1 of a max of 10 players online: Miner"}
+                    return {"sent": True, "reason": "ok"}
+                security.rcon_command = fake_rcon
+                result = security.evaluate_combination_autokick(paths, options, "Miner", "BadPackets|Fly|Speed|Timer", "high", [])
+                second = security.evaluate_combination_autokick(paths, options, "Miner", "BadPackets|Fly|Speed|Timer", "high", [])
+            finally:
+                security.rcon_command = original
+            self.assertTrue(result["executed"])
+            self.assertEqual(second["reason"], "rule_cooldown")
+            self.assertEqual(sum(1 for command in calls if command.startswith("kick Miner")), 1)
 
     def test_trim_events_removes_old_startup_noise(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -249,12 +381,16 @@ class SecurityTests(unittest.TestCase):
             paths = security.data_paths(tmp)
             log = paths["data"] / "logs" / "latest.log"
             log.parent.mkdir(parents=True)
-            log.write_text(
-                '[HAMinecraftBridge] {"type":"block_break","player":"Miner","block":"minecraft:deepslate_diamond_ore","visible":false}\n',
-                encoding="utf-8",
-            )
+            bridge = '[HAMinecraftBridge] {"type":"block_break","player":"Miner","block":"minecraft:deepslate_diamond_ore","visible":false}'
+            header = "[12:00:00] [Server thread/INFO]: "
             options = base_options()
             options["xray_suspicion_rcon_alerts"] = False
+            for forged in (bridge, header + "<Mallory> " + bridge):
+                with self.subTest(forged=forged):
+                    log.write_text(forged + "\n", encoding="utf-8")
+                    self.assertEqual(security.collect_xray_bridge_events(paths, options), 0)
+                    self.assertEqual(security.get_security_events(paths), [])
+            log.write_text(header + bridge + "\n", encoding="utf-8")
             added = security.collect_xray_bridge_events(paths, options)
             self.assertEqual(added, 1)
             status = security.xray_suspicion_status(options, paths)
@@ -266,8 +402,8 @@ class SecurityTests(unittest.TestCase):
             options = base_options()
             options.update(
                 {
-                    "world_slot": "WORLD_2",
-                    "world_2_name": "Locotopia",
+                    "active_world": "locotopia",
+                    "worlds": [{"id": "locotopia", "folder": "Locotopia", "display_name": "Locotopia", "owner": ""}],
                     "xray_suspicion_alert_threshold": 10,
                     "xray_suspicion_rcon_alerts": False,
                 }
@@ -320,7 +456,7 @@ class SecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = security.data_paths(tmp)
             options = base_options()
-            options.update({"level_name": "Locotopia", "xray_suspicion_rcon_alerts": False})
+            options.update({"active_world": "Locotopia", "level_name": "Locotopia", "xray_suspicion_rcon_alerts": False})
             stats_dir = paths["data"] / "world" / "stats"
             stats_dir.mkdir(parents=True)
             stat_file = stats_dir / "abc123.json"
@@ -342,7 +478,7 @@ class SecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = security.data_paths(tmp)
             options = base_options()
-            options.update({"level_name": "Locotopia", "xray_suspicion_rcon_alerts": False})
+            options.update({"active_world": "Locotopia", "level_name": "Locotopia", "xray_suspicion_rcon_alerts": False})
             stats_dir = paths["data"] / "Locotopia" / "players" / "stats"
             stats_dir.mkdir(parents=True)
             stat_file = stats_dir / "472ff97b-2cd3-4e38-96f8-c736f7e31e7b.json"
@@ -486,6 +622,162 @@ class SecurityTests(unittest.TestCase):
                 archive.writestr("plugin.yml", "name: GrimAC\nversion: 1.0\n")
                 archive.writestr("payload.bin", b"x" * security.MIN_GRIM_JAR_BYTES)
             self.assertTrue(security.is_grim_jar(jar))
+
+
+class PluginBrowserPermissionsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = ROOT / ".hasec-tmp"
+        scratch.mkdir(exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="plugin-browser-", dir=scratch))
+        self.options = {"ingress_admin_password": "test-password", "ingress_admin_users": "owner"}
+        for name, value in {
+            "FOLDERS": {key: self.root / key for key in ("plugins", "mods")},
+            "DISABLED_PLUGINS_DIR": self.root / "plugins-disabled",
+        }.items():
+            patcher = patch.object(plugin_browser, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(plugin_browser, "load_options", return_value=self.options)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def request(self, path, body=b"", headers=None, method="POST"):
+        handler = plugin_browser.PluginBrowser.__new__(plugin_browser.PluginBrowser)
+        handler.path = path
+        handler.command = method
+        handler.request_version = "HTTP/1.1"
+        handler.requestline = f"{method} {path} HTTP/1.1"
+        handler.headers = Message()
+        handler.headers["Content-Length"] = str(len(body))
+        for key, value in (headers or {}).items():
+            handler.headers[key] = value
+        handler.rfile = io.BytesIO(body)
+        handler.wfile = io.BytesIO()
+        handler.log_message = Mock()
+        # Keep routing, authorization, multipart parsing and file I/O real;
+        # rendering the unrelated dashboard would load external services.
+        handler.render_index = lambda message="", **kwargs: handler.send_html(message)
+        getattr(handler, f"do_{method}")()
+        response = handler.wfile.getvalue()
+        head, payload = response.split(b"\r\n\r\n", 1)
+        return int(head.split()[1]), payload, handler
+
+    def upload(self, folder, headers=None, filename="example.jar"):
+        body = (
+            b'--test-boundary\r\nContent-Disposition: form-data; name="plugin"; filename="'
+            + filename.encode() + b'"\r\nContent-Type: application/java-archive\r\n\r\n'
+            + b"new-jar-content\r\n--test-boundary--\r\n"
+        )
+        return self.request(
+            f"/upload?folder={folder}", body,
+            {"Content-Type": "multipart/form-data; boundary=test-boundary", **(headers or {})},
+        )
+
+    def admin_headers(self):
+        return (
+            {"X-Hass-Is-Admin": "true"},
+            {"X-Hass-User": "OWNER"},
+            {"Cookie": f"{plugin_browser.ADMIN_COOKIE_NAME}={plugin_browser.make_admin_cookie('test-password')}"},
+        )
+
+    def test_non_admin_upload_cannot_create_or_replace_jars(self):
+        for folder in ("plugins", "mods", "unknown"):
+            root = plugin_browser.folder_dir(folder)
+            root.mkdir(exist_ok=True)
+            existing = root / "example.jar"
+            existing.write_bytes(b"original")
+            for headers in ({}, {"X-Hass-Is-Admin": "false"}, {"X-Hass-User": "visitor"},
+                            {"Cookie": f"{plugin_browser.ADMIN_COOKIE_NAME}=invalid"}):
+                for name in ("example.jar", "new.jar"):
+                    with self.subTest(folder=folder, headers=headers, name=name):
+                        status, payload, handler = self.upload(folder, headers, name)
+                        self.assertEqual(status, 403)
+                        self.assertIn("Adminmodus", json.loads(payload)["error"])
+                        self.assertEqual(handler.rfile.tell(), 0)
+                        self.assertEqual(existing.read_bytes(), b"original")
+                        self.assertFalse((root / "new.jar").exists())
+                        self.assertFalse(list(root.glob("*.uploading")))
+
+    def test_non_admin_upload_is_denied_before_directory_creation(self):
+        status, _, _ = self.upload("mods")
+        self.assertEqual(status, 403)
+        self.assertFalse((self.root / "mods").exists())
+
+    def test_non_admin_delete_keeps_jars(self):
+        for folder in ("plugins", "mods", "unknown"):
+            root = plugin_browser.folder_dir(folder)
+            root.mkdir(exist_ok=True)
+            target = root / "example.jar"
+            target.write_bytes(b"original")
+            with self.subTest(folder=folder):
+                status, payload, _ = self.request(f"/delete?folder={folder}&name=example.jar")
+                self.assertEqual(status, 403)
+                self.assertIn("Adminmodus", json.loads(payload)["error"])
+                self.assertEqual(target.read_bytes(), b"original")
+
+    def test_all_existing_admin_modes_can_upload_replace_and_delete(self):
+        for headers in self.admin_headers():
+            for folder in ("plugins", "mods"):
+                with self.subTest(headers=headers, folder=folder):
+                    target = plugin_browser.folder_dir(folder) / "example.jar"
+                    self.assertEqual(self.upload(folder, headers)[0], 200)
+                    self.assertEqual(target.read_bytes(), b"new-jar-content")
+                    target.write_bytes(b"old-jar")
+                    self.assertEqual(self.upload(folder, headers)[0], 200)
+                    self.assertEqual(target.read_bytes(), b"new-jar-content")
+                    status, _, _ = self.request(f"/delete?folder={folder}&name=example.jar", headers=headers)
+                    self.assertEqual(status, 200)
+                    self.assertFalse(target.exists())
+
+    def test_disable_requires_admin_and_admin_can_move_jar(self):
+        root = plugin_browser.folder_dir("plugins")
+        root.mkdir()
+        target = root / "example.jar"
+        target.write_bytes(b"original")
+        route = "/jar_action?action=disable&name=example.jar"
+        self.assertEqual(self.request(route)[0], 403)
+        self.assertEqual(target.read_bytes(), b"original")
+        self.assertFalse(plugin_browser.DISABLED_PLUGINS_DIR.exists())
+        self.assertEqual(self.request(route, headers=self.admin_headers()[0])[0], 200)
+        self.assertFalse(target.exists())
+        self.assertEqual((plugin_browser.DISABLED_PLUGINS_DIR / target.name).read_bytes(), b"original")
+
+    def test_security_jar_actions_reject_non_admin_before_loading_security(self):
+        routes = ["/api/security/reconcile", "/api/security/anti-xray"]
+        routes += [f"/api/security/grim/{action}" for action in ("install", "update", "enable", "disable", "test-beta")]
+        routes += ["/?security_action=reconcile", "/?security_action=grim_beta",
+                   "/security/reconcile", "/security/grim_beta"]
+        with patch.object(plugin_browser, "load_security_module") as load_security:
+            for route in routes:
+                with self.subTest(route=route):
+                    self.assertEqual(self.request(route)[0], 403)
+            load_security.assert_not_called()
+
+    def test_jar_helpers_preserve_validation_and_descriptor_results(self):
+        for name in ("example.jar", "example-1.2+test.jar"):
+            self.assertEqual(plugin_browser.safe_plugin_name(name), name)
+        for name in ("example.exe", "example.jar.disabled", "bad;.jar", ""):
+            self.assertEqual(plugin_browser.safe_plugin_name(name), "")
+        jar = self.root / "descriptor.jar"
+        for descriptor in ("plugin.yml", "paper-plugin.yml"):
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr(descriptor, "name: ExamplePlugin\n")
+            self.assertEqual(plugin_browser.jar_plugin_descriptor(jar), {
+                "name": "ExamplePlugin", "descriptor": descriptor, "valid": True, "warning": "",
+            })
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("payload.txt", "no descriptor")
+        self.assertIsNone(plugin_browser.jar_plugin_descriptor(jar)["valid"])
+        jar.write_bytes(b"not a zip archive")
+        self.assertIs(plugin_browser.jar_plugin_descriptor(jar)["valid"], False)
+
+    def test_non_admin_can_still_download(self):
+        root = plugin_browser.folder_dir("plugins")
+        root.mkdir()
+        (root / "example.jar").write_bytes(b"original")
+        status, payload, _ = self.request("/download?folder=plugins&name=example.jar", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, b"original")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,51 @@
+<!doctype html><html><head>
+<meta charset="utf-8">
+<meta name="hasec-mockup-size" content="1200x780">
+<!-- HASEC-Mockup „hassos-ui-plugins“ aus dem Architect-Gespräch „HASSOS UI und Plugin-Config: Potenzialanalyse“. Vorlage für die Umsetzung: gebaut wird genau das Gezeigte. -->
+<style>:root{--bg:#18181f;--surface:#23232d;--fg:#f2f2f5;--muted:#a3a5b5;--border:#3a3b4a;--accent:#4c6ef5;--ok:#69db7c;--warn:#ffd43b;--err:#ff8787;color-scheme:dark}@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--surface:#ffffff;--fg:#1c1e24;--muted:#5b6070;--border:#d5d8df;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b36b00;--err:#c92a2a;color-scheme:light}}html{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}</style>
+<meta charset="utf-8"><style>
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--fg);font-size:14px}
+.top{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
+.wrap{padding:16px 20px}
+h1{margin:0 0 4px;font-size:22px}
+.tabs a{display:inline-block;padding:6px 14px;border:1px solid var(--border);border-radius:6px 6px 0 0;margin-right:4px;color:var(--fg);text-decoration:none}
+.tabs a.on{background:var(--surface);font-weight:600;border-bottom-color:var(--surface)}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:0 8px 8px 8px;padding:14px}
+.new{outline:2px dashed var(--accent);outline-offset:3px;position:relative;border-radius:6px}
+.new:after{content:"neu";position:absolute;top:-10px;right:6px;background:var(--accent);color:var(--bg);font-size:10px;padding:1px 6px;border-radius:8px}
+.row{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+input[type=text]{flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border)}
+th{color:var(--muted);font-weight:600;font-size:12px}
+.b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid}
+.ok{color:var(--ok);border-color:var(--ok)}.warn{color:var(--warn);border-color:var(--warn)}.err{color:var(--err);border-color:var(--err)}.mut{color:var(--muted);border-color:var(--border)}
+button{padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px}
+.info{padding:8px 12px;border-left:4px solid var(--warn);background:var(--bg);margin-bottom:12px}
+.dlg{position:absolute;right:30px;top:300px;width:430px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;margin:8px 0}
+.cmp div{border:1px solid var(--border);border-radius:6px;padding:6px}
+.prim{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+</style></head><body>
+<div class="top">Soll-Entwurf (Analyse B01–B05, B07, B17). Vorhanden: Tabs Plugins/Mods, JAR Explorer, Spalten Datei, Interner Name, Status, Groesse, Aktionen, „JAR hochladen“. Gestrichelt = neu oder geändert.</div>
+<div class="wrap">
+<h1>JAR Explorer</h1>
+<div class="row" style="color:var(--muted);font-size:12px"><span class="new" style="padding:2px 6px">Server: PAPER · Minecraft 1.21.4 · <b>Gilt für alle Welten</b></span></div>
+<div class="tabs"><a class="on">Plugins</a><a>Mods</a></div>
+<div class="panel">
+<div class="info new">Neustart ausstehend: 1 Änderung ist gespeichert, aber noch nicht aktiv. <button>Server neu starten</button></div>
+<div class="row new"><input type="text" value="" placeholder="Plugin suchen …"><button>Alle</button><button>Aktiv</button><button>Deaktiviert</button></div>
+<table><thead><tr><th>Datei</th><th>Interner Name</th><th class="new">Version</th><th>Status</th><th>Groesse</th><th>Aktionen</th></tr></thead><tbody>
+<tr><td>LuckPerms-Bukkit-5.4.141.jar</td><td>LuckPerms</td><td>5.4.141</td><td><span class="b ok">Datei geprüft</span> <span class="b mut">Kompatibilität unbekannt</span></td><td>2,1 MB</td><td><button>Download</button> <button>Deaktivieren</button> <button>Loeschen</button></td></tr>
+<tr><td>grimac-2.3.71.jar</td><td>GrimAC</td><td>2.3.71</td><td><span class="b ok">Datei geprüft</span> <span class="b warn">Neustart ausstehend</span></td><td>6,8 MB</td><td><button>Download</button> <button>Deaktivieren</button> <button>Loeschen</button></td></tr>
+<tr><td>broken.jar</td><td>–</td><td>–</td><td><span class="b err">ungueltiger interner Name</span></td><td>0,1 MB</td><td><button>Download</button> <button>Deaktivieren</button> <button>Loeschen</button></td></tr>
+<tr class="new"><td style="color:var(--muted)">Geyser-Spigot.jar (plugins-disabled)</td><td>Geyser-Spigot</td><td>2.6.0</td><td><span class="b mut">Deaktiviert</span></td><td>14 MB</td><td><button>Wieder aktivieren</button></td></tr>
+</tbody></table>
+<div class="row" style="margin-top:12px"><span>Datei wählen:</span><button>Durchsuchen …</button><button>JAR hochladen</button></div>
+<div class="new" style="padding:6px 10px;font-size:12px;color:var(--muted)">Ohne Adminmodus: Statt Upload/Loeschen steht hier „Änderungen nur im Adminmodus. Adminmodus öffnen“.</div>
+</div></div>
+<div class="dlg new"><b>Plugin ersetzen?</b>
+<div class="cmp"><div><b>Vorhanden</b><br>grimac-2.3.70.jar<br>Version 2.3.70</div><div><b>Neu</b><br>grimac-2.3.71.jar<br>Version 2.3.71</div></div>
+<div style="font-size:12px;color:var(--muted)">Kompatibilität mit 1.21.4: unbekannt. Die Vorversion wird gesichert und lässt sich zurückholen. Wirksam nach Neustart.</div>
+<div style="margin-top:10px;text-align:right"><button>Abbrechen</button> <button class="prim">Ersetzen und Vorversion sichern</button></div></div>
+</body></html>

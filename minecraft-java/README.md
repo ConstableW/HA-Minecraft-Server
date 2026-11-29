@@ -27,17 +27,20 @@ memory_max: 6G
 server_name: Familienserver
 server_owner: "Spieler1"
 motd: Willkommen auf unserem Minecraft-Server
-world_slot: CUSTOM
-world_1_name: world
-world_1_server_name: ""
-world_1_owner: ""
-world_2_name: creative
-world_2_server_name: ""
-world_2_owner: ""
-world_3_name: test
-world_3_server_name: ""
-world_3_owner: ""
-level_name: world
+active_world: locotopia
+worlds:
+  - id: locotopia
+    folder: Locotopia
+    display_name: Locotopia
+    owner: NachoLoco
+    enabled: true
+    archived: false
+  - id: loszwergtown
+    folder: Loszwergtown
+    display_name: Loszwerg Town
+    owner: Spieler2
+    enabled: true
+    archived: false
 allow_create_worlds: true
 gamemode: survival
 difficulty: normal
@@ -147,7 +150,7 @@ Valid values look like `2G` or `4096M`. `memory_initial` must not be larger than
 
 Paper and Purpur can lag behind the newest Vanilla release. If your Minecraft client says "outdated server", pin `minecraft_version` to the version shown in the Paper log and start the client with that same version, or use `VANILLA` with a clean/separate world for the newest Mojang release.
 
-Do not freely switch an existing Paper/Purpur world to Vanilla. Paper can add data packs and configuration that Vanilla does not understand. For testing Vanilla, use a different `level_name` such as `vanilla-test`, or move the existing world away first. If you intentionally need Vanilla recovery mode, set `extra_server_options: "--safeMode"` temporarily.
+Do not freely switch an existing Paper/Purpur world to Vanilla. Paper can add data packs and configuration that Vanilla does not understand. For testing Vanilla, register a separate test world, or move the existing world away first. If you intentionally need Vanilla recovery mode, set `extra_server_options: "--safeMode"` temporarily.
 
 ## Persistence, Plugins, and Restore
 
@@ -157,33 +160,40 @@ The active add-on options are `/media/minecraft-java/addon-options.yaml` after i
 
 Install Paper or Purpur plugins by placing `.jar` files in `/media/minecraft-java/plugins` and restarting the Minecraft server from the dashboard. Restore a backup by stopping the add-on, unpacking the desired archive into `/media/minecraft-java`, and starting the add-on again.
 
-On startup, the add-on checks that the configured `level_name` points to a real world folder with `level.dat`. If another world is found in `/media/minecraft-java` but the configured world name is empty or missing, startup stops with a clear error instead of silently creating a fresh world. Set `level_name` to the existing folder name, or restore/copy the wanted world into `/media/minecraft-java/<level_name>`.
+On startup, the add-on resolves `active_world` through the dynamic `worlds:` list and checks that the selected folder contains `level.dat` unless world creation is explicitly allowed. If the selected world is missing but other worlds exist in `/media/minecraft-java`, startup stops with a clear error instead of silently creating a fresh world.
 
-For easier switching in the Home Assistant UI, configure up to three named world slots and choose the active one with `world_slot`:
+## Dynamic Worlds
+
+Starting with `0.7.0`, the add-on uses a dynamic world list in `/media/minecraft-java/addon-options.yaml`. `active_world` contains the active world ID, and `worlds:` contains every registered world. World folders still live directly below `/media/minecraft-java/<folder>`.
+
+On controller start, the add-on migrates old `CUSTOM`, `WORLD_1`, `WORLD_2`, and `WORLD_3` settings into the dynamic list if no `worlds:` list exists yet. It also scans direct subfolders of `/media/minecraft-java` and adds every folder that contains `level.dat`. It does not scan recursively, and it ignores dimensions such as `<world>_nether`, `<world>_the_end`, `DIM-1`, and `DIM1`.
+
+Example:
 
 ```yaml
-world_slot: WORLD_1
-world_1_name: loszwergtown
-world_1_server_name: Loszwerg Town
-world_1_owner: NachoLoco
-world_2_name: creative
-world_2_server_name: Creative Baulabor
-world_2_owner: CreativeBoss
-world_3_name: redstone-test
-world_3_server_name: Redstone Testwelt
-world_3_owner: ""
-level_name: loszwergtown
+active_world: locotopia
+worlds:
+  - id: locotopia
+    folder: Locotopia
+    display_name: Locotopia
+    owner: NachoLoco
+    enabled: true
+    archived: false
+  - id: loszwergtown
+    folder: Loszwergtown
+    display_name: Loszwerg Town
+    owner: Spieler2
+    enabled: true
+    archived: false
 ```
 
-`CUSTOM` keeps the old behavior and starts the world from `level_name`. `WORLD_1`, `WORLD_2`, and `WORLD_3` start the matching `world_1_name`, `world_2_name`, or `world_3_name` folder below `/media/minecraft-java`.
+The Ingress `Welten` tab shows the active world, total world count, total world size, health, and every registered world. In admin mode it can scan worlds, register a new world, activate a world through the existing controlled restart path, archive/reactivate worlds, request world backups, export one world, and move inactive worlds to the world trash.
 
-Each world slot can also have its own owner. If `world_1_owner`, `world_2_owner`, or `world_3_owner` is set for the active slot, that player is added to `ops`. If the slot owner is empty, the global `server_owner` is used.
-
-Each slot can also override the visible server name with `world_1_server_name`, `world_2_server_name`, or `world_3_server_name`. Empty slot names fall back to the global `server_name`.
+Legacy slot fields are no longer exposed in the add-on schema, Ingress, MQTT Discovery, Home Assistant package, or dashboard. Existing `CUSTOM`/`WORLD_1`/`WORLD_2`/`WORLD_3` settings are only read during migration or accepted as command aliases for old automations.
 
 World names are matched case-insensitively against existing media folders, so `Loszwergtown` will reuse `/media/minecraft-java/loszwergtown`. If `allow_create_worlds` is `true`, selecting a slot whose world folder does not exist yet creates a new world with that name. Set it to `false` if you prefer typo protection over quick world creation.
 
-To protect active players, `block_disruptive_actions_when_players_online: true` blocks MQTT restart and world-slot switch commands while at least one player is online. The example dashboard also hides the restart and world switch controls while the player count is not `0`.
+To protect active players, `block_disruptive_actions_when_players_online: true` blocks MQTT restart and world switch commands while at least one player is online. The example dashboard also hides the restart and world switch controls while the player count is not `0`.
 
 Set `enable_autopause: true` to stop the Minecraft server automatically after `idle_shutdown_minutes` with no online players. The add-on controller, MQTT controls, Ingress panel, and optional playit.gg agent stay running, so the server can be started again from Home Assistant.
 
@@ -211,7 +221,48 @@ Restore is intentionally explicit. It is an admin action, asks for confirmation 
 
 ## Whitelist and Operators
 
-Use `server_owner` for the default owner account. For world slots, `world_1_owner`, `world_2_owner`, and `world_3_owner` can override it per world. The selected owner is automatically added to `ops`. Use `white_list_enabled`, `whitelist`, `ops`, and `enforce_whitelist` for additional access control. Keep player names comma-separated. `online_mode` defaults to `true` and should stay enabled for public servers.
+Use `server_owner` for the default owner account. Dynamic worlds can override the owner per world in the Ingress `Welten` tab or `worlds:` list; the selected owner is automatically added to `ops`. Use `white_list_enabled`, `whitelist`, `ops`, and `enforce_whitelist` for additional access control. Keep player names comma-separated. `online_mode` defaults to `true` and should stay enabled for public servers.
+
+## Challenge Machine and Player Profiles
+
+Starting with `0.7.2`, the Ingress player view keeps a persistent logical player profile layer below `/media/minecraft-java/challenges`. A profile can contain multiple technical accounts, for example one Java account and one Bedrock/Floodgate account. Account UUIDs, names, platform, client hints and Security history remain account-based; challenge progress, rewards, tags, birthday and rotating titles belong to the shared profile.
+
+The Ingress `Challenges` tab provides the first Challenge Machine MVP:
+
+- Active, planned and past challenge sections.
+- A typed visual builder for name, description, participants, timing, any number of objectives, winner logic and a rotating title reward.
+- Validation before start, including objective types, winner mode, target values, world references and safe reward types.
+- One active challenge at a time for the MVP.
+- Profile-based progress records with event-ID deduplication.
+- Completion snapshots in immutable history and rotating challenge title ownership.
+
+MQTT-style or external progress events are prepared in the engine, but MQTT is optional. The add-on owns the persistent profile/challenge data model and Ingress workflow; a fully registered Bukkit `/challenge` command would still require a dedicated server-side plugin.
+
+Starting with `0.7.5`, the controller also includes a lightweight in-game responder for `/challenge` and the common typo `/challange`. It watches the live server log for player command attempts and answers the player through RCON `tellraw` with the currently active challenge and their profile progress. Challenge edits, starts, deactivations and deletes are written live by the Ingress controller; they do not wait for a Minecraft restart.
+
+Starting with `0.7.6`, active Challenge progress is polled from vanilla Minecraft stats about every 10 seconds. Supported automatic objectives include distance travelled, collected items (`minecraft:picked_up`), mob kills (`minecraft:killed`), block breaks, block placement, crafting, play time and custom stat objectives. The first stats scan creates a baseline per player/objective, so challenges count new deltas instead of old lifetime totals.
+
+Starting with `0.7.7`, Challenges can complete automatically when the end mode is `first_completion` and the first participant finishes every objective. If the end mode is manual, the first completed participant is only remembered as the likely winner and the Challenge remains active until an admin closes it. If no explicit rotating title was configured, the Challenge name is used as the winner's title. The overview also repairs missing titles for already completed Challenges when a unique winner is stored.
+
+For manual-end Challenges, editing objectives can make an already completed participant incomplete again. The progress engine reactivates that participant and continues counting stats deltas instead of freezing their progress.
+
+Starting with `0.7.9`, Challenge completions triggered by the stats engine run the same win side effects as Ingress completions: server announcement, title summary, exclusive `challenge_winner` group and temporary `challenge_fly` group.
+
+Starting with `0.7.16`, TAB is part of the managed Paper/Purpur plugin list, but Challenge title rendering uses Minecraft's native `below_name` scoreboard objective with per-player fixed text. Awarded or manually saved player titles appear as a second line below the normal player nametag. The player profile editor includes a `Sichtbarer Titel` field to re-apply or override the visible title and clean up old title prefix/suffix leftovers.
+
+## Spieler & Rechte
+
+Starting with `0.7.3`, Ingress includes a central `Spieler & Rechte` tab. It uses the same logical player profiles as the Challenge Machine and reads LuckPerms as the technical source of truth for groups, memberships, temporary memberships, permissions, inheritance, prefix/suffix and weights.
+
+The add-on does not build a competing permission engine. For Paper/Purpur servers, LuckPerms is part of the managed plugin list and is downloaded when missing. When LuckPerms YAML storage is readable, the tab lists groups, members, temporary members, command permissions detected from plugin `plugin.yml`, profile group assignments, effective permissions and an audit log. If an existing LuckPerms config uses another storage backend, the rights tab can prepare `storage-method: yaml`; restart Minecraft afterwards and migrate/export existing LuckPerms data if required.
+
+The managed LuckPerms config sets `log-notify: false` to prevent `[LP]` permission-change notifications from spamming ops or other privileged players in chat.
+
+Writable actions are routed through one backend service and executed as controlled LuckPerms commands over RCON: create group, sync a profile group to all linked Java/Bedrock accounts, remove a profile group, set group permissions, and ensure managed `challenge_winner`/`challenge_fly` groups. Critical permissions such as `*`, `luckperms.*`, `minecraft.command.op`, `minecraft.command.stop` and `bukkit.command.*` are blocked unless explicitly allowed by an admin action.
+
+The command registry table can grant a detected command permission, such as `spu.command.afk`, to one or more LuckPerms groups directly from Ingress. Commands without a plugin-declared permission remain visible as `unknown`, but they cannot be safely parked to groups until the backing plugin exposes a permission node.
+
+Challenge completion now keeps titles and permissions separate: the rotating title stays on the profile until the next unique winner, `challenge_winner` is exclusive to one profile, and `challenge_fly` is granted temporarily for seven days.
 
 ## Plugins
 
@@ -219,13 +270,13 @@ Plugins are supported with `PAPER` and `PURPUR`. Vanilla does not load Bukkit/Pa
 
 The most reliable install method is manual: copy plugin `.jar` files into `/media/minecraft-java/plugins` and restart the Minecraft server. This directory is persistent and is linked into the server's `/data/plugins`.
 
-The add-on also includes a Home Assistant Ingress panel. It is split into Dashboard, Spieler, Security, Systemmessages, Backup, Plugins, Mods, and Admin tabs. The Dashboard shows server status, active world, start/stop/restart controls, guarded world switching, playit.gg status, and a read-only Security overview. The Systemmessages tab shows known RCON-generated messages and lets admins enable or disable stop announcements, stop saves, backup saves, Xray stats saves, and Xray suspicion alerts. The Backup tab handles backup configuration, manual backups, restore, persistent flags, and backup deletion. Plugins and Mods have separate JAR management tabs for `/media/minecraft-java/plugins` and `/media/minecraft-java/mods`. The panel is available to logged-in Home Assistant users, not only administrators.
+The add-on also includes a Home Assistant Ingress panel. It is split into Dashboard, Spieler, Security, Alerts, Kickconfig, Systemmessages, Backup, Plugins, Mods, and Admin tabs. The Dashboard shows server status, active world, start/stop/restart controls, guarded world switching, playit.gg status, and a read-only Security overview. The Alerts tab lists Xray, Grim and admin Security events with severity, confidence and score impact. The Kickconfig tab manages learned Grim check combinations, global autokick state and explicit per-combination kick rules. The Systemmessages tab shows known RCON-generated messages and lets admins enable or disable stop announcements, stop saves, backup saves, Xray stats saves, and Xray suspicion alerts. The Backup tab handles backup configuration, manual backups, restore, persistent flags, and backup deletion. Plugins and Mods have separate JAR management tabs for `/media/minecraft-java/plugins` and `/media/minecraft-java/mods`. The panel is available to logged-in Home Assistant users, not only administrators.
 
-The panel has two modes. User mode keeps start, stop, restart, world switching, player overview, Security overview, Systemmessages status, and JAR management available. Home Assistant admin users enter admin mode automatically only when Home Assistant forwards an admin header. If user headers are forwarded, `ingress_admin_users` can allow matching forwarded usernames, user IDs, or email addresses into admin mode without a password. If Home Assistant does not forward any user data to the add-on, use `ingress_admin_password` for admin mode. Admin mode exposes common server configuration, world-slot definitions, plugin automation, MQTT, playit.gg, backup settings, Security tuning, Systemmessages toggles, and reset actions. It writes configuration changes to `/media/minecraft-java/addon-options.yaml`, mirrors them to the runtime add-on config copy and local options JSON, and best-effort syncs them back to Supervisor options. The explorer can upload, download, and delete `.jar` files without exposing the whole media folder. Disable it with `plugin_browser_enabled: false` if you only want to manage plugins and mods through Samba, VS Code, or the terminal.
+The panel has two modes. User mode keeps start, stop, restart, world switching, player overview, Security overview, Systemmessages status, and JAR listing/downloads available. Home Assistant admin users enter admin mode automatically only when Home Assistant forwards an admin header. If user headers are forwarded, `ingress_admin_users` can allow matching forwarded usernames, user IDs, or email addresses into admin mode without a password. If Home Assistant does not forward any user data to the add-on, use `ingress_admin_password` for admin mode. Admin mode exposes common server configuration, dynamic world management, plugin automation, MQTT, playit.gg, backup settings, Security tuning, Systemmessages toggles, and reset actions. It writes configuration changes to `/media/minecraft-java/addon-options.yaml`, mirrors them to the runtime add-on config copy and local options JSON, and best-effort syncs them back to Supervisor options. The explorer lists and downloads `.jar` files without exposing the whole media folder. Uploading, replacing, deleting, and disabling plugin or mod JARs require admin mode; the server rejects unauthorized JAR changes with HTTP 403. Disable it with `plugin_browser_enabled: false` if you only want to manage plugins and mods through Samba, VS Code, or the terminal.
 
 The Plugins tab inspects Bukkit/Paper `.jar` files for `plugin.yml` or `paper-plugin.yml`. If the internal plugin name contains characters Paper rejects, such as spaces, the table marks the JAR as invalid and admin mode can move it to `/media/minecraft-java/plugins-disabled` without deleting it.
 
-The Spieler tab lists known players from Minecraft's local files and stats where available. It shows current online state, banned/offline/online status, last seen data, current Xray suspicion score, maximum stored Security score, related Security events, mined materials, mined blocks, and total online time where the server has recorded it. Player columns can be sorted, including by current or maximum score. Admin mode adds reset actions for a player's current Xray score and maximum stored score.
+The Spieler tab lists known players from Minecraft's local files and stats where available. It shows current online state, banned/offline/online status, last seen data, current and maximum Security score, current and maximum Xray score, current and maximum Grim score, last Security/Xray/Grim events, related Security events, mined materials, mined blocks, and total online time where the server has recorded it. Player columns can be sorted, including by current or maximum score. Admin mode adds reset actions for Xray, Grim, maximum and combined Security scores without deleting the event history.
 
 When RCON is enabled and `rcon_password` is set, the Security tab also shows moderation controls. It can kick online players, ban players, unban players from the persistent ban list, and display the current ban list next to the Security status.
 
@@ -278,6 +329,7 @@ Available presets:
 - `NONE`: no preset.
 - `TPA_ESSENTIALSX`: EssentialsX for `/tpa`, `/home`, `/spawn`, `/warp`.
 - `PERMISSIONS_LUCKPERMS`: LuckPerms permission management.
+- Managed by default on Paper/Purpur: LuckPerms and TAB, because player rights and Challenge title rendering depend on them.
 - `BEDROCK_GEYSER`: Geyser and Floodgate for Bedrock clients.
 - `VOICE_CHAT`: Simple Voice Chat.
 - `MAP_BLUEMAP`: BlueMap web map plugin.
@@ -311,11 +363,15 @@ Grim checks Java players server-side. It cannot control every visual-only client
 
 The Grim status is based on runtime evidence from the server log, not just on the jar being present. If Grim is discovered by Bukkit but PacketEvents fails, Grim cannot detect cheats reliably and the Security Center stays unhealthy. It also warns when ViaVersion has `fix-1_21-placement-rotation` enabled, because Grim reports that setting can cause false positives and bypasses.
 
+Grim alert lines in `logs/latest.log` are also parsed as Security events, for example `Grim » Player failed GroundSpoof (x12) claimed false` or `Grim » Player failed TickTimer (x42) type=flying, packets=1`. The raw Grim violation level is stored separately from the add-on score. Scoring uses the check category, only the VL increase since the previous event for the same player/check, repeat context, and confidence reductions for known false-positive contexts such as ViaVersion, Bedrock/Geyser or client/server version mismatch. A single Grim event is evidence for review, not an automatic hard action.
+
+The Kickconfig tab learns finalized Grim check combinations in a short rolling window and stores them under `/media/minecraft-java/security`. New combinations are created with `autokick: false` and `rcon_alert_target: off`. Automatic kicks are deny-by-default: high Grim score, high Security score, raw Grim VL or event count never kick by themselves. A kick can only happen when global autokick is enabled and an explicit matching combination rule has autokick enabled, confidence requirements pass, no configured false-positive context blocks it, cooldown is clear, and the player is online.
+
 Grim `punishments.yml` remains the source of truth. Ingress offers a category overview and YAML expert editor for `/media/minecraft-java/plugins/GrimAC/punishments.yml`; unknown categories, checks, negated checks and custom commands are preserved when editing the raw YAML. Commands use `threshold:interval command`, for example `8:8 tellraw @a ...` or `15:15 kick %player% ...`. The default policy avoids permanent bans and favors graduated alerts, public suspicion messages and optional kicks.
 
 When Bedrock support is enabled with Geyser/Floodgate, Grim protects Java players only. Bedrock players are exempt from Grim checks for compatibility. This is shown as a warning in the Security Center; Paper Anti-Xray still applies to transmitted world data.
 
-The Xray suspicion score is an evidence score, not proof that a client mod is installed. It polls Minecraft's per-player stats files below the active world, including `stats/*.json` and `players/stats/*.json`, scores new tracked ore and Ancient Debris deltas, keeps a rolling time window, and emits a `Cheatverdacht` Security event once the configured threshold is reached. Stats from inactive worlds are ignored. The Security Center can tune the time window, alert threshold, cooldown, series bonuses and per-material weights. If RCON is enabled and `xray_suspicion_rcon_alerts` is true, the add-on sends a server message such as `[Security] Cheatverdacht: <player> hat Xray-Score 120 erreicht (...)`. The message is cooldown-limited and the default action is observation, not an automatic ban.
+The Xray suspicion score is an evidence score, not proof that a client mod is installed. It polls Minecraft's per-player stats files below the active world, including `stats/*.json` and `players/stats/*.json`, scores new tracked ore and Ancient Debris deltas, keeps a rolling time window, and emits a `Cheatverdacht` Security event once the configured threshold is reached. Stats from inactive worlds are ignored. The Security Center can tune the time window, alert threshold, cooldown, series bonuses and per-material weights. If RCON is enabled and `xray_suspicion_rcon_alerts` is true, the add-on sends a server message such as `[Security] Cheatverdacht: <player> hat Xray-Score 120 erreicht (...)`. `rcon_alert_target` can keep Security alerts off, public to all players, limited to online ops from `ops.json`, or limited to named players. The message is cooldown-limited and the default action is observation, not an automatic ban.
 
 The first stats scan only records a baseline so old mining history does not trigger an immediate alert. Later increases in `minecraft:mined` or `minecraft:mine_block` counters are scored automatically by the controller's runtime poll. Scores decrease naturally when observations age out of the configured rolling window. Because Minecraft may keep player stats in memory for a short time, `xray_suspicion_rcon_save_before_scan: true` lets the add-on run a cooldown-limited RCON `save-all` before scanning when RCON is configured. Block-break observations can still be posted to `POST /api/security/xray/observation` by an admin tool or future bridge plugin with JSON like `{"player":"Steve","block":"minecraft:diamond_ore","visible":false}`. The log fallback also understands structured lines from a future `HAMinecraftBridge` source in the form `[HAMinecraftBridge] {"type":"block_break",...}`.
 
@@ -355,7 +411,7 @@ mqtt_password: "CHANGE_ME"
 
 This expects a reachable MQTT broker, usually the Mosquitto Broker add-on plus the Home Assistant MQTT integration. The exporter publishes retained discovery topics below `homeassistant/...` and state below `minecraft_java/state`. Home Assistant then creates entities such as `binary_sensor.minecraft_java_server_minecraft_server_online`, `sensor.minecraft_java_server_minecraft_players_online`, `sensor.minecraft_java_server_minecraft_latency`, `sensor.minecraft_java_server_minecraft_backup_count`, and `sensor.minecraft_java_server_minecraft_world_count`.
 
-The MQTT exporter also creates `select.minecraft_java_server_minecraft_world_slot`. Changing this select to `CUSTOM`, `WORLD_1`, `WORLD_2`, or `WORLD_3` publishes a command to `minecraft_java/command/world_slot`; the always-on add-on controller stops the Minecraft process, applies the slot change, and starts the selected world again.
+The MQTT exporter creates a dynamic `select.minecraft_java_server_minecraft_world`. Changing this select publishes the selected world ID to `minecraft_java/command/world`; the always-on add-on controller stops the Minecraft process, applies the active-world change, and starts the selected world again. The old `minecraft_java/command/world_slot` topic is still accepted as a compatibility alias for existing automations.
 
 It also creates `button.minecraft_java_server_minecraft_start`, `button.minecraft_java_server_minecraft_stop`, and `button.minecraft_java_server_minecraft_restart`. These buttons publish MQTT commands and let non-admin dashboard users control only the Minecraft server process without directly calling Supervisor services.
 
@@ -365,7 +421,7 @@ The example dashboard is available at `dashboards/minecraft-dashboard.yaml`. Its
 
 ![Minecraft dashboard example](../docs/assets/minecraft-dashboard.png)
 
-Home Assistant automations can press the MQTT buttons or change the MQTT world-slot select. Keep the add-on itself running if you want non-admin users to start the Minecraft server from the dashboard.
+Home Assistant automations can press the MQTT buttons or change the MQTT world select. Keep the add-on itself running if you want non-admin users to start the Minecraft server from the dashboard.
 
 ## Known Limitations
 

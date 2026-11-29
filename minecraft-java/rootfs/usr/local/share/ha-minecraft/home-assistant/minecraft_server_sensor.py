@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -16,6 +17,12 @@ try:
     import player_model
 except ImportError:  # pragma: no cover - useful when this helper is copied to HA /config without the add-on libs
     player_model = None
+try:
+    import options_config
+    import world_manager
+except ImportError:  # pragma: no cover
+    options_config = None
+    world_manager = None
 BEDROCK_STATUS_FILE = Path(os.environ.get("MINECRAFT_BEDROCK_STATUS_FILE", "/tmp/ha-minecraft-bedrock-status.json"))
 CONFIG_PATHS = [
     Path(os.environ["MINECRAFT_ADDON_CONFIG"]),
@@ -80,22 +87,22 @@ def read_simple_yaml(path):
 def first_config():
     for path in CONFIG_PATHS:
         if path.is_file():
+            if options_config is not None:
+                return path, options_config.read_yaml(path)
             return path, read_simple_yaml(path)
     return None, {}
 
 
 def resolve_active_world(config):
-    slot = str(config.get("world_slot") or "CUSTOM")
-    if slot == "WORLD_1":
-        return config.get("world_1_name") or config.get("level_name") or "world"
-    if slot == "WORLD_2":
-        return config.get("world_2_name") or config.get("level_name") or "world"
-    if slot == "WORLD_3":
-        return config.get("world_3_name") or config.get("level_name") or "world"
+    if world_manager is not None:
+        return world_manager.resolve(config, DATA_DIR).get("folder") or "world"
     return config.get("level_name") or "world"
 
 
 def list_worlds():
+    _, config = first_config()
+    if world_manager is not None:
+        return [item.get("folder") for item in world_manager.list_world_health(config, DATA_DIR) if item.get("folder")]
     worlds = []
     if not DATA_DIR.is_dir():
         return worlds
@@ -217,7 +224,7 @@ def minecraft_status(host, port, timeout=2.0):
         "latency_ms": latency_ms,
         "minecraft_version": version.get("name", ""),
         "protocol": version.get("protocol", ""),
-        "players_online": players.get("online", 0),
+        "players_online": players.get("online") if type(players.get("online")) is int and players["online"] >= 0 else None,
         "players_max": players.get("max", 0),
         "player_sample": ", ".join(player.get("name", "") for player in players.get("sample", []) if player.get("name")),
         "motd": description,
@@ -281,18 +288,26 @@ def normalize_description(value):
 
 def main():
     config_path, config = first_config()
-    active_world = resolve_active_world(config)
+    resolved_world = world_manager.resolve(config, DATA_DIR) if world_manager is not None else {"folder": resolve_active_world(config), "id": config.get("active_world") or re.sub(r"[^a-z0-9_.-]+", "-", resolve_active_world(config).strip().lower()).strip("-._") or "world", "display_name": "", "owner": "", "worlds": []}
+    active_world = resolved_world.get("folder") or "world"
     host = os.environ.get("MINECRAFT_HOST", "127.0.0.1")
     port = int(config.get("server_port") or os.environ.get("MINECRAFT_PORT", 25565))
 
     data = {
         "online": False,
+        "players_online": None,
+        "players_java": None,
+        "players_bedrock": None,
         "host": host,
         "port": port,
         "data_dir": str(DATA_DIR),
         "config_path": str(config_path) if config_path else "not found",
         "active_world": active_world,
+        "active_world_id": resolved_world.get("id", ""),
+        "active_world_display_name": resolved_world.get("display_name", active_world),
+        "active_owner": resolved_world.get("owner", ""),
         "world_exists": (DATA_DIR / active_world / "level.dat").is_file(),
+        "worlds_dynamic": world_manager.list_world_health(config, DATA_DIR) if world_manager is not None else [],
         "worlds": ", ".join(list_worlds()),
         "world_count": len(list_worlds()),
         "plugin_count": directory_count(DATA_DIR / "plugins", "*.jar"),
@@ -308,11 +323,12 @@ def main():
         data["error"] = str(exc)
     data.update(read_bedrock_status(config))
     if player_model and data.get("online"):
-        players = player_model.load_players(DATA_DIR, config, data.get("player_sample", ""))
+        players = player_model.load_players(DATA_DIR, config, data.get("player_sample", ""), data.get("players_online"))
         data.update(players)
     else:
-        data.setdefault("players_java", int(data.get("players_online") or 0))
-        data.setdefault("players_bedrock", 0)
+        if data.get("players_online") == 0:
+            data["players_java"] = 0
+            data["players_bedrock"] = 0
         data.setdefault("players", [])
 
     print(json.dumps(data, ensure_ascii=False))

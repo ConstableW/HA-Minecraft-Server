@@ -1,0 +1,24 @@
+# Arbeits- und Analyseberichte der Entwicklung (nicht Teil des Repos)
+docs/arbeitsstand/
+docs/onion/
+docs/projektgedaechtnis.md
+
+# Temporaere Ordner
+tmp_*/
+.hasec-tmp/
+
+# Python-Artefakte
+__pycache__/
+*.pyc
+
+# Java-Archive (Plugins werden zur Laufzeit geladen)
+*.jar
+
+# Graphify: nur graph.json und GRAPH_REPORT.md werden versioniert
+graphify-out/cache/
+graphify-out/manifest.json
+graphify-out/graph.html
+graphify-out/.graphify_*
+graphify-out/*
+!graphify-out/graph.json
+!graphify-out/GRAPH_REPORT.md

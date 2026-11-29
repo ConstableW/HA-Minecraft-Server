@@ -92,22 +92,22 @@ class BedrockTests(unittest.TestCase):
     def test_bedrock_name_deduplication(self):
         log = "\n".join(
             [
-                "[Geyser-Spigot] Player connected with username Constable W1949 (1001)",
-                "[Geyser-Spigot] Constable W1949 (logged in as: .Constable_W1949) has connected to the Java server",
-                "[floodgate] Floodgate player logged in as .Constable_W1949 joined",
+                "[Geyser-Spigot] Player connected with username BedrockSpieler (1001)",
+                "[Geyser-Spigot] BedrockSpieler (logged in as: .BedrockSpieler) has connected to the Java server",
+                "[floodgate] Floodgate player logged in as .BedrockSpieler joined",
             ]
         )
         mappings = player_model.bedrock_mappings_from_log(log)
         model = player_model.build_player_model(
-            ["ConstableWatson", "FieryMonkey4174", ".Constable_W1949"],
+            ["Steve123", "Alex456", ".BedrockSpieler"],
             mappings,
         )
         self.assertEqual(model["players_online"], 3)
         self.assertEqual(model["players_java"], 2)
         self.assertEqual(model["players_bedrock"], 1)
         bedrock_player = [player for player in model["players"] if player["platform"] == "bedrock"][0]
-        self.assertEqual(bedrock_player["display_name"], "Constable W1949")
-        self.assertEqual(bedrock_player["server_name"], ".Constable_W1949")
+        self.assertEqual(bedrock_player["display_name"], "BedrockSpieler")
+        self.assertEqual(bedrock_player["server_name"], ".BedrockSpieler")
 
 
 if __name__ == "__main__":
