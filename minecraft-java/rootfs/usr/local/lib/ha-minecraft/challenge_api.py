@@ -491,8 +491,12 @@ def update(paths, challenge_id, changes, now=None, tz_name=None):
 
 
 def duplicate(paths, challenge_id):
-    saved = machine.duplicate_challenge(paths, challenge_id)
-    return machine.get_challenge_raw(paths, saved["challenge_id"])
+    with machine.state_lock(paths):
+        saved = machine.duplicate_challenge(paths, challenge_id)
+        changes = {"start_mode": "manual", "start_at": "", "package_id": ""}
+        if saved.get("end_mode") == "duration":
+            changes["end_at"] = ""
+        return update(paths, saved["challenge_id"], changes)
 
 
 def start(paths, challenge_id, now=None):
@@ -515,7 +519,11 @@ def end(paths, challenge_id, now=None):
         raise ValueError("Challenge nicht gefunden.")
     if current.get("status") not in {"active", "paused"}:
         raise ValueError("Nur laufende Challenges können beendet werden.")
-    return machine.finish_challenge(paths, challenge_id, now=now, reason="manual")
+    with machine.state_lock(paths):
+        result = machine.finish_challenge(paths, challenge_id, now=now, reason="manual")
+        if current.get("package_id") == "dauerrotation":
+            machine.stop_rotation(paths)
+        return result
 
 
 def cancel(paths, challenge_id, now=None):
@@ -525,7 +533,10 @@ def cancel(paths, challenge_id, now=None):
         raise ValueError("Challenge nicht gefunden.")
     if current.get("status") not in {"active", "paused", "planned", "draft"}:
         raise ValueError("Challenge ist bereits beendet.")
-    return machine.cancel_challenge(paths, challenge_id, now)
+    with machine.state_lock(paths):
+        if current.get("package_id") == "dauerrotation":
+            machine.stop_rotation(paths)
+        return machine.cancel_challenge(paths, challenge_id, now)
 
 
 def delete(paths, challenge_id, now=None):
@@ -563,6 +574,18 @@ def start_package(paths, package_id, overrides=None, start_local=None, now=None,
         payloads.append(payload)
     if errors:
         raise ChallengeValidationError(errors)
+    if package_id == "dauerrotation":
+        # A package snapshot makes future ticks independent of catalog changes.
+        for payload in payloads:
+            payload["duration_seconds"] = 7 * 86400
+            payload["end_mode"] = "duration"
+        start_at = machine.local_to_utc(start_local, tz_name) if start_local else now
+        with machine.state_lock(paths):
+            machine.configure_rotation(paths, payloads, start_at, now)
+            ids = machine.queue_rotation_due(paths, now)
+            for cid in ids:
+                start(paths, cid, now)
+            return [machine.get_challenge_raw(paths, cid) for cid in ids]
     created = []
     with machine.state_lock(paths):
         local_day = now.astimezone(machine.get_tz(tz_name)).strftime("%Y%m%d")
@@ -647,3 +670,155 @@ def retry_grant(paths, grant_id, confirm_review=False):
 def list_status(paths, now=None, tz_name=None, ranking_limit=10):
     """Active, scheduled, planned and finished challenges with human units, ranking and remaining time."""
     return machine.status_summary(paths, now, tz_name, ranking_limit)
+
+
+# --------------------------------------------------------------------------- five-field UI adapter
+
+def data_paths(data_dir):
+    return machine.data_paths(data_dir)
+
+
+def rotation_status(paths, tz_name=None):
+    rotation = machine.load_challenges(paths).get("weekly_rotation") or {}
+    return {
+        "enabled": bool(rotation.get("enabled")),
+        "next_local": machine.format_local(rotation["next_at"], tz_name) if rotation.get("enabled") else "",
+    }
+
+
+def stop_rotation(paths):
+    machine.stop_rotation(paths)
+
+
+def _form_source(paths, source_id, catalog):
+    if str(source_id).startswith("saved:"):
+        current = machine.get_challenge_raw(paths, source_id[6:])
+        if not current or current.get("status") not in {"draft", "planned"}:
+            raise ChallengeValidationError(["Vorlage nicht gefunden."])
+        result = machine.strip_runtime(current)
+        result.pop("challenge_id", None)
+        result.pop("package_id", None)
+        result.update(status="planned", start_mode="manual", start_at="", end_at="")
+        return result
+    return template_payload(_template(catalog, source_id))
+
+
+def form_model(paths, source_id="weitwanderer", tz_name=None, catalog=None):
+    catalog = _catalog(catalog)
+    source = _form_source(paths, source_id, catalog)
+    normalized = machine.normalize_challenge(source)
+    goals = [machine.display_objective(item) for item in normalized["objectives"]]
+    pools = []
+    for tid, template in catalog["templates"].items():
+        pool = template_payload(template)["reward_pool"]
+        pools.append({"id": tid, "text": "Reihum: " + " · ".join(rewards.describe_bundle(bundle) for bundle in pool["bundles"])})
+    own_pool = source.get("reward_pool") or {}
+    pools.insert(0, {"id": "source", "text": "Reihum: " + " · ".join(rewards.describe_bundle(bundle) for bundle in own_pool.get("bundles", []))})
+    return {
+        "source_id": source_id, "name": source["name"], "objectives": goals,
+        "duration_days": normalized["duration_seconds"] / 86400,
+        "exclude_ops": normalized["exclude_ops"], "reward_pools": pools,
+    }
+
+
+def _form_number(value):
+    # HTML number controls submit a dot decimal, never German thousands separators.
+    # Passing a number to the existing parser avoids interpreting 0.125 as 125.
+    text = str(value or "").strip()
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+        return None
+    return machine.parse_number(float(text))
+
+
+def form_payload(paths, form, tz_name=None, catalog=None):
+    """Only the five approved inputs. Units come from the source, never the browser.
+
+    machine.to_internal/from_internal remain the only unit conversion rules.
+    A multi-objective template has several inputs inside the single Ziel field.
+    """
+    catalog = _catalog(catalog)
+    source_id = form.get("source_id") or "weitwanderer"
+    source = _form_source(paths, source_id, catalog)
+    model = form_model(paths, source_id, tz_name, catalog)
+    objectives = []
+    errors = []
+    for index, objective in enumerate(model["objectives"]):
+        value = _form_number(form.get(f"target_{index}"))
+        unit = objective["target_unit"]
+        limits = machine.UNITS[unit]
+        if value is None or not limits["min"] <= value <= limits["max"] or value != round(value, limits["decimals"]):
+            errors.append(f"Ziel {index + 1}: gültigen Wert in {unit} eingeben.")
+        objectives.append({**objective, "target_value": value})
+    days = _form_number(form.get("duration_days"))
+    if days is None or not 1 / 1440 <= days <= 365:
+        errors.append("Dauer: zwischen einer Minute und 365 Tagen eingeben.")
+    if form.get("exclude_ops", "false") not in {"true", "false"}:
+        errors.append("OPs ausschließen: ungültiger Wert.")
+    reward_id = form.get("reward_id", "source")
+    if reward_id == "source":
+        pool = copy.deepcopy(source["reward_pool"])
+    else:
+        pool = template_payload(_template(catalog, reward_id))["reward_pool"]
+    pool["selection"] = "round_robin"
+    if errors:
+        raise ChallengeValidationError(errors)
+    source.update({
+        "objectives": objectives, "duration_seconds": round(days * 86400),
+        "end_mode": "duration", "end_at": "", "status": "planned",
+        "reward_pool": pool, "exclude_ops": form.get("exclude_ops") == "true",
+        "start_mode": "immediate", "start_at": "",
+    })
+    start_local = form.get("start_local", "").strip()
+    if start_local and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", start_local):
+        raise ChallengeValidationError(["Start: gültige lokale Zeit eingeben."])
+    try:
+        apply_time_inputs(source, {"start_local": start_local}, tz_name)
+    except ValueError as exc:
+        raise ChallengeValidationError([f"Start: {exc}"]) from exc
+    normalized, validation = _validated(paths, source)
+    if not validation["valid"]:
+        raise ChallengeValidationError(validation["errors"], validation["field_errors"])
+    return normalized
+
+
+def preview_form(paths, form, now=None, tz_name=None):
+    try:
+        payload = form_payload(paths, form, tz_name)
+    except ChallengeValidationError as exc:
+        return {"valid": False, "errors": exc.errors, "login_preview": ""}
+    return preview(paths, payload, now=now, tz_name=tz_name)
+
+
+def submit_form(paths, form, action, now=None, tz_name=None):
+    payload = form_payload(paths, form, tz_name)
+    if action == "export":
+        payload = machine.strip_runtime(payload)
+        for key in ("status", "challenge_id", "created_at", "updated_at", "legacy", "package_id"):
+            payload.pop(key, None)
+        strip_internal_targets(payload)
+        return json.dumps({"format": EXPORT_FORMAT, "schema_version": machine.SCHEMA_VERSION, "challenges": [payload]}, ensure_ascii=False, indent=2)
+    if action == "save_template":
+        payload.update(status="draft", start_mode="manual", start_at="")
+    elif action != "launch":
+        raise ChallengeValidationError(["Unbekannte Formularaktion."])
+    # A duplicate is already a planned copy; submit that copy instead of leaving an orphan.
+    source_id = form.get("source_id", "")
+    with machine.state_lock(paths):
+        current = machine.get_challenge_raw(paths, source_id[6:]) if source_id.startswith("saved:") else None
+        if current and current.get("status") == "planned":
+            saved = update(paths, current["challenge_id"], payload, now, tz_name)
+        else:
+            saved = create(paths, payload, now, tz_name)
+    if action == "launch" and saved["start_mode"] == "immediate":
+        saved = start(paths, saved["challenge_id"], now)
+    return saved
+
+
+def saved_templates(paths):
+    return [
+        {"id": "saved:" + item["challenge_id"], "name": item["name"],
+         "category": item.get("category", "general"), "difficulty": item.get("difficulty", ""),
+         "duration_text": machine.format_duration(item.get("duration_seconds", 0))}
+        for item in machine.load_challenges(paths)["challenges"]
+        if item.get("status") == "draft" or (item.get("status") == "planned" and item.get("start_mode") == "manual")
+    ]
