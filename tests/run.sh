@@ -74,7 +74,7 @@ esac
 export HA_TEST_BASH
 export FIX_B_BASH="${FIX_B_BASH:-${HA_TEST_BASH}}"
 shopt -s nullglob
-# Includes test_security_fix_e.py and test_security_etappe1.py; keep each suite isolated.
+# Includes test_security_fix_e.py, test_security_etappe1.py and test_security_etappe23.py; keep each suite isolated.
 # Challenge suites: test_challenges_core.py, test_challenge_rewards.py, test_challenge_migration.py,
 # test_challenge_api.py, test_challenge_catalog.py, test_challenge_followups.py, test_challenge_handler.py
 # (helpers in challenge_testlib.py, fixtures in tests/fixtures/).

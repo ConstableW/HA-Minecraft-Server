@@ -25,6 +25,12 @@ _jar_spec = importlib.util.spec_from_file_location(
 )
 _jar_helpers = importlib.util.module_from_spec(_jar_spec)
 _jar_spec.loader.exec_module(_jar_helpers)
+_service_spec = importlib.util.spec_from_file_location(
+    "plugin_browser_service", Path(__file__).with_name("plugin_service.py")
+)
+_plugin_service = importlib.util.module_from_spec(_service_spec)
+_service_spec.loader.exec_module(_plugin_service)
+
 # Preserve the existing public helper names for callers.
 safe_plugin_name = _jar_helpers.safe_plugin_name
 jar_plugin_descriptor = _jar_helpers.jar_plugin_descriptor
@@ -351,12 +357,12 @@ def disable_plugin_jar(name):
     path = plugin_path("plugins", name)
     if not path or not path.is_file():
         raise ValueError("Plugin-JAR nicht gefunden.")
-    DISABLED_PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
-    destination = DISABLED_PLUGINS_DIR / path.name
-    if destination.exists():
-        destination = DISABLED_PLUGINS_DIR / f"{path.stem}-{int(time.time())}{path.suffix}"
-    path.replace(destination)
-    return destination
+    plugin_id = _plugin_service.identity(path)
+    if not plugin_id:
+        raise ValueError("Plugin-Descriptor ungueltig.")
+    _plugin_service.disable(DATA_DIR, plugin_id, user=True)
+    return DISABLED_PLUGINS_DIR / path.name
+
 
 
 def load_sensor_module():
@@ -3503,6 +3509,8 @@ class PluginBrowser(BaseHTTPRequestHandler):
                 options["grim_update_channel"] = "beta"
                 write_options(options)
             security = load_security_module()
+            options["_grim_install_requested"] = parsed.path.endswith(("/install", "/update"))
+            options["_grim_explicit_enable"] = parsed.path.endswith("/enable")
             payload = security.prepare_security(options, security.data_paths(DATA_DIR))
             self.send_json({"grim": payload.get("grim", {}), "security": payload})
             return
@@ -4811,8 +4819,8 @@ class PluginBrowser(BaseHTTPRequestHandler):
             return
         if action == "disable":
             try:
-                destination = disable_plugin_jar(unquote(name))
-                self.render_index(f"{Path(name).name} wurde nach {destination.parent.name} verschoben.", tab="plugins")
+                disable_plugin_jar(unquote(name))
+                self.render_index(f"{Path(name).name}: Deaktivierung fuer den naechsten Serverstart vorgemerkt.", tab="plugins")
             except Exception as exc:
                 self.render_index(f"Plugin-JAR konnte nicht deaktiviert werden: {exc}", tab="plugins")
             return
@@ -4965,11 +4973,19 @@ class PluginBrowser(BaseHTTPRequestHandler):
             target = plugin_path(folder, filename)
             if target is None:
                 continue
-            tmp = target.with_suffix(target.suffix + ".uploading")
-            tmp.write_bytes(content)
-            tmp.replace(target)
+            if folder == "plugins":
+                try:
+                    _plugin_service.stage(DATA_DIR, content, hashlib.sha512(content).hexdigest(),
+                                          "browser-upload", explicit=True)
+                except Exception as exc:
+                    self.render_index(f"Upload fehlgeschlagen: {exc}", folder=folder, tab=folder)
+                    return
+            else:
+                tmp = target.with_suffix(target.suffix + ".uploading")
+                tmp.write_bytes(content)
+                tmp.replace(target)
             uploaded += 1
-        self.render_index("Upload abgeschlossen." if uploaded else "Keine gueltige .jar-Datei gefunden.", folder=folder, tab=folder)
+        self.render_index(("Plugin-Installation fuer den naechsten Serverstart vorgemerkt." if folder == "plugins" else "Upload abgeschlossen.") if uploaded else "Keine gueltige .jar-Datei gefunden.", folder=folder, tab=folder)
 
     def delete(self, folder, name):
         if not self.require_jar_admin():
@@ -4977,8 +4993,15 @@ class PluginBrowser(BaseHTTPRequestHandler):
         folder = folder_key(folder)
         path = plugin_path(folder, unquote(name))
         if path and path.is_file():
-            path.unlink()
-            self.render_index("Datei geloescht.", folder=folder, tab=folder)
+            if folder == "plugins":
+                plugin_id = _plugin_service.identity(path)
+                if not plugin_id:
+                    self.send_error(HTTPStatus.BAD_REQUEST)
+                    return
+                _plugin_service.disable(DATA_DIR, plugin_id, user=True)
+            else:
+                path.unlink()
+            self.render_index("Plugin fuer den naechsten Serverstart deaktiviert vorgemerkt." if folder == "plugins" else "Datei geloescht.", folder=folder, tab=folder)
         else:
             self.render_index("Datei nicht gefunden.", folder=folder, tab=folder)
 

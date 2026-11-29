@@ -4,7 +4,7 @@ set -Eeuo pipefail
 OPTIONS_FILE="${OPTIONS_FILE:-/data/options.json}"
 SUPERVISOR_OPTIONS_FILE="${SUPERVISOR_OPTIONS_FILE:-/data/options.json}"
 MC_DATA_DIR="${MC_DATA_DIR:-/media/minecraft-java}"
-RUNTIME_DATA_DIR="${RUNTIME_DATA_DIR:-/data}"
+export RUNTIME_DATA_DIR="${RUNTIME_DATA_DIR:-/data}"
 RUNTIME_CONFIG_DIR="${RUNTIME_CONFIG_DIR:-/ha-addon-config}"
 PERSISTENT_OPTIONS_YAML="${PERSISTENT_OPTIONS_YAML:-${MC_DATA_DIR}/addon-options.yaml}"
 RUNTIME_OPTIONS_YAML="${RUNTIME_OPTIONS_YAML:-${RUNTIME_CONFIG_DIR}/options.yaml}"
@@ -588,5 +588,28 @@ rcon_cmd() {
   else
     log "rcon" "rcon-cli is unavailable; skipped command"
     return 1
+  fi
+}
+
+
+# Only the Vanilla runtime file is managed here. Existing property values win.
+prepare_vanilla_hardening() {
+  local values
+  values="$(python3 - "${LIB_DIR}" "${RUNTIME_DATA_DIR}/server.properties" "${OPTIONS_FILE}" <<'PY'
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import security
+print(json.dumps(security.harden_server_properties(sys.argv[2], security.read_options_json(sys.argv[3]))))
+PY
+)" || return 1
+  export ONLINE_MODE="$(jq -r '."online-mode"' <<< "${values}")"
+  export ENABLE_COMMAND_BLOCK="$(jq -r '."enable-command-block"' <<< "${values}")"
+  export PREVENT_PROXY_CONNECTIONS="$(jq -r '."prevent-proxy-connections"' <<< "${values}")"
+  export NETWORK_COMPRESSION_THRESHOLD="$(jq -r '."network-compression-threshold"' <<< "${values}")"
+  export MAX_TICK_TIME="$(jq -r '."max-tick-time"' <<< "${values}")"
+  export RATE_LIMIT="$(jq -r '."rate-limit"' <<< "${values}")"
+  if jq -e 'has("enforce-secure-profile")' <<< "${values}" >/dev/null; then
+    export ENFORCE_SECURE_PROFILE="$(jq -r '."enforce-secure-profile"' <<< "${values}")"
   fi
 }

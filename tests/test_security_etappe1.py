@@ -27,7 +27,7 @@ class SecurityEtappe1Tests(unittest.TestCase):
         self.paths = security.data_paths(tempfile.mkdtemp(prefix="etappe1-", dir=scratch))
         self.log = self.paths["data"] / "logs/latest.log"
         self.log.parent.mkdir(parents=True)
-        self.options = {"server_type": "PAPER", "minecraft_version": "1.21",
+        self.options = {"server_type": "PAPER", "minecraft_version": "1.21", "anticheat_profile": "strict",
                         "active_world": "world", "xray_suspicion_enabled": True,
                         "xray_suspicion_rcon_alerts": False, "grim_kick_enabled": True,
                         "grim_kick_threshold": 20}
@@ -42,6 +42,10 @@ class SecurityEtappe1Tests(unittest.TestCase):
         return '[HAMinecraftBridge] {"type":"block_break","player":"Alice","block":"diamond_ore","visible":false}'
 
     def enable_kicks(self):
+        # Exercise retained guards/cooldowns behind the future context boundary.
+        gate = patch.object(security, "sanction_context_ready", return_value=True)
+        gate.start()
+        self.addCleanup(gate.stop)
         config = security.read_autokick_config(self.paths)
         config["security_autokick"]["enabled"] = True
         config["security_autokick"]["rules"]["Fly"] = security.sanitize_autokick_rule({"autokick": True})
@@ -131,7 +135,7 @@ class SecurityEtappe1Tests(unittest.TestCase):
         data = self.jar() if data is None else data
         with patch.object(security, "modrinth_grim_versions", return_value=versions), \
                 patch.object(security, "download_file", side_effect=lambda _url, path: path.write_bytes(data)) as download:
-            result = security.prepare_grim(options or self.options, self.paths)
+            result = security.prepare_grim({**(options or self.options), "_grim_install_requested": True, "_controlled_start": True}, self.paths)
         return result, download
 
     def test_h4_beta_only_never_falls_back_to_incompatible_stable(self):
@@ -145,10 +149,10 @@ class SecurityEtappe1Tests(unittest.TestCase):
         self.assertFalse(result["installed"])
         self.assertIn("compatible", result["error"])
 
-    def test_h4_compatible_beta_allowed_by_existing_option(self):
+    def test_h4_compatible_beta_blocked_by_profile_despite_old_option(self):
         result, download = self.prepare([self.release(games=["1.20"]), self.release("2.1-beta", "beta")])
-        download.assert_called_once()
-        self.assertEqual(result["installed_version"], "2.1-beta")
+        download.assert_not_called()
+        self.assertFalse(result["installed"])
 
     def test_h4_no_compatible_or_unknown_target_does_not_download(self):
         for target in ("1.99", "LATEST"):

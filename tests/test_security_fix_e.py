@@ -36,6 +36,7 @@ def process_status(data_dir, options, start, results):
         time.sleep(0.02)
         return {"sent": True, "reason": "ok"}
     security.rcon_command = rcon
+    security.sanction_context_ready = lambda *args: True  # Test future context boundary only.
     try:
         start.wait(10)
         security.get_security_status(options, paths)
@@ -44,6 +45,9 @@ def process_status(data_dir, options, start, results):
         results.put(None)
     except Exception as exc:
         results.put(repr(exc))
+
+
+from test_security_etappe23 import jar
 
 
 class SecurityFixETests(unittest.TestCase):
@@ -64,6 +68,10 @@ class SecurityFixETests(unittest.TestCase):
             handle.write(text)
 
     def enable_kicks(self):
+        self.options["anticheat_profile"] = "strict"
+        gate = patch.object(security, "sanction_context_ready", return_value=True)
+        gate.start()
+        self.addCleanup(gate.stop)
         config = security.read_autokick_config(self.paths)
         config["security_autokick"]["enabled"] = True
         security.write_autokick_config(self.paths, config)
@@ -210,6 +218,7 @@ class SecurityFixETests(unittest.TestCase):
         barrier = threading.Barrier(len(modules))
         def poll(module):
             module.rcon_command = rcon
+            module.sanction_context_ready = lambda *args: True
             barrier.wait(timeout=10)
             return module.get_security_status(self.options, self.paths)
         with ThreadPoolExecutor(len(modules)) as pool:
@@ -249,31 +258,31 @@ class SecurityFixETests(unittest.TestCase):
     def test_a5_disable_enable_restores_own_jar_offline(self):
         active = self.paths["plugins"] / "GrimAC.jar"
         active.parent.mkdir(parents=True)
-        active.write_bytes(b"original jar")
-        security.prepare_grim({**self.options, "grim_enabled": False}, self.paths)
+        active.write_bytes(jar(version="1.0"))
+        security.prepare_grim({**self.options, "grim_enabled": False, "_controlled_start": True}, self.paths)
         self.assertFalse(active.exists())
         with patch.object(security, "latest_modrinth_grim_info", side_effect=OSError("offline")), \
                 patch.object(security, "download_file") as download:
-            result = security.prepare_grim(self.options, self.paths)
+            result = security.prepare_grim({**self.options, "_controlled_start": True}, self.paths)
         self.assertTrue(result["enabled_on_disk"])
-        self.assertEqual(active.read_bytes(), b"original jar")
+        self.assertEqual(active.read_bytes(), jar(version="1.0"))
         download.assert_not_called()
 
-    def test_a5_legacy_disabled_directory_restored_before_network(self):
+    def test_a5_legacy_disabled_directory_requires_explicit_restore(self):
         directory = self.paths["disabled_plugins"]
         directory.mkdir(parents=True)
-        (directory / "GrimAC-old.jar").write_bytes(b"legacy jar")
-        def offline(*args):
-            self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), b"legacy jar")
-            raise OSError("offline")
-        with patch.object(security, "latest_modrinth_grim_info", side_effect=offline):
-            self.assertTrue(security.prepare_grim(self.options, self.paths)["installed"])
+        (directory / "GrimAC-old.jar").write_bytes(jar(version="1.0"))
+        with patch.object(security, "latest_modrinth_grim_info", side_effect=OSError("offline")):
+            self.assertFalse(security.prepare_grim(self.options, self.paths)["installed"])
+        self.assertTrue(security.plugin_service.restore(self.paths["data"], "grimac", explicit=True))
+        security.plugin_service.apply_pending(self.paths["data"], controlled_start=True)
+        self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), jar(version="1.0"))
 
     def prepare_fixture(self):
         self.paths["plugins"].mkdir(parents=True, exist_ok=True)
-        (self.paths["plugins"] / "GrimAC.jar").write_bytes(b"old jar")
+        (self.paths["plugins"] / "GrimAC.jar").write_bytes(jar(version="1.0"))
         security.write_state(self.paths, {"grim": {"version": "1.0", "installed_version": "1.0"}})
-        release = {"version": "2.0", "source": "modrinth", "url": "unused", "channel": "stable"}
+        release = {"version": "2.0", "source": "modrinth", "url": "unused", "channel": "stable", "sha512": security.plugin_service.digest(jar())}
         return {"stable": release, "available": release, "game_version": "1.20", "game_version_matched": True}
 
     def test_a6_metadata_change_does_not_claim_new_installed_version(self):
@@ -288,22 +297,22 @@ class SecurityFixETests(unittest.TestCase):
     def test_a6_only_successful_jar_replacement_changes_version(self):
         info = self.prepare_fixture()
         def download(_url, path):
-            path.write_bytes(b"new jar")
+            path.write_bytes(jar())
         with patch.object(security, "latest_modrinth_grim_info", return_value=info), \
                 patch.object(security, "download_file", side_effect=download), \
                 patch.object(security, "validate_downloaded_grim"):
-            result = security.prepare_grim(self.options, self.paths)
+            result = security.prepare_grim({**self.options, "_grim_install_requested": True, "_controlled_start": True}, self.paths)
         self.assertEqual(result["installed_version"], "2.0")
-        self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), b"new jar")
+        self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), jar())
 
     def test_a6_failed_download_keeps_version_despite_metadata_change(self):
         info = self.prepare_fixture()
         with patch.object(security, "latest_modrinth_grim_info", return_value=info), \
                 patch.object(security, "download_file", side_effect=OSError("offline")), \
                 patch.object(security, "configure_grim_datastore_server_name", return_value={"changed": True}):
-            result = security.prepare_grim(self.options, self.paths)
+            result = security.prepare_grim({**self.options, "_grim_install_requested": True, "_controlled_start": True}, self.paths)
         self.assertEqual(result["installed_version"], "1.0")
-        self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), b"old jar")
+        self.assertEqual((self.paths["plugins"] / "GrimAC.jar").read_bytes(), jar(version="1.0"))
 
     def test_a7_unmatched_beta_is_not_installed(self):
         self.prepare_fixture()
@@ -318,13 +327,13 @@ class SecurityFixETests(unittest.TestCase):
         self.assertEqual(result["installed_version"], "1.0")
         self.assertIsNone(result["declared_compatible"])
 
-    def test_a7_matched_beta_can_be_automatically_installed(self):
+    def test_a7_matched_beta_cannot_be_automatically_installed(self):
         info = self.prepare_fixture()
         info["available"] = {**info["stable"], "version": "2.1-beta", "channel": "beta_or_snapshot"}
         with patch.object(security, "latest_modrinth_grim_info", return_value=info), \
                 patch.object(security, "download_file", side_effect=lambda _url, path: path.write_bytes(b"beta")), \
                 patch.object(security, "validate_downloaded_grim"):
-            self.assertEqual(security.prepare_grim(self.options, self.paths)["installed_version"], "2.1-beta")
+            self.assertEqual(security.prepare_grim(self.options, self.paths)["installed_version"], "1.0")
 
     def stats_fixture(self):
         self.options["xray_suspicion_enabled"] = True

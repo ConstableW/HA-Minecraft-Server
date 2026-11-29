@@ -51,6 +51,7 @@ options:
   ops: ""
   bedrock_enabled: false
   bedrock_port: 19132
+  anticheat_profile: balanced
   security_enabled: true
   anti_xray_enabled: true
   anti_xray_engine_mode: 2
@@ -65,7 +66,7 @@ options:
   grim_public_alerts: true
   grim_public_alert_threshold: 8
   grim_public_alert_interval: 8
-  grim_kick_enabled: true
+  grim_kick_enabled: false
   grim_kick_threshold: 15
   grim_event_log_enabled: true
   grim_event_log_max_entries: 500
@@ -141,6 +142,7 @@ schema:
   ops: str?
   bedrock_enabled: bool
   bedrock_port: int(1,65535)
+  anticheat_profile: list(off|balanced|strict)
   security_enabled: bool
   anti_xray_enabled: bool
   anti_xray_engine_mode: list(1|2|3)

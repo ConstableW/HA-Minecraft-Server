@@ -4,6 +4,7 @@ import copy
 from contextlib import contextmanager
 from functools import wraps
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+import plugin_service
 from pathlib import Path
 
 try:
@@ -151,6 +153,67 @@ def option_text(options, key, default=""):
     return str(value if value is not None else default).strip()
 
 
+
+# A release may only be pinned here after compatibility/integrity verification.
+# No verified build is documented yet; automatic first installation stays blocked.
+VERIFIED_GRIM_BUILD = None
+ANTICHEAT_PROFILES = {
+    "off": {"enabled": False, "alert_vl": 5, "learning_days": 7},
+    "balanced": {"enabled": True, "alert_vl": 5, "learning_days": 7},
+    "strict": {"enabled": True, "alert_vl": 3, "learning_days": 7},
+}
+
+
+def effective_anticheat_config(options):
+    """Pure policy: protection can be disabled, thresholds tightened; no weaker policy.
+
+    Stored options remain untouched. Enabling beta, updates, public alerts or kicks
+    cannot weaken balanced/off. Strict kicks need the future context gate as well.
+    """
+    result = dict(options)
+    name = options.get("anticheat_profile", "balanced")
+    if name not in ANTICHEAT_PROFILES:
+        raise ValueError("Invalid anticheat_profile")
+    policy = ANTICHEAT_PROFILES[name]
+    result["anticheat_profile"] = name
+    result["security_enabled"] = policy["enabled"] and bool_option(options, "security_enabled", True)
+    result["grim_auto_update"] = False
+    result["grim_auto_compatible_beta"] = False
+    result["grim_update_channel"] = "stable"
+    result["grim_public_alerts"] = False
+    result["rcon_alert_target"] = options.get("rcon_alert_target", "off") if options.get("rcon_alert_target") in {"ops", "named_players"} else "off"
+    result["xray_suspicion_rcon_alerts"] = False
+    result["grim_kick_enabled"] = bool(result["security_enabled"] and name == "strict" and options.get("grim_kick_enabled", False))
+    result["anti_xray_engine_mode"] = 3 if int_option(options, "anti_xray_engine_mode", 2) == 3 else 2
+    result["grim_public_alert_threshold"] = min(policy["alert_vl"], int_option(options, "grim_public_alert_threshold", policy["alert_vl"], 1))
+    result["grim_public_alert_interval"] = min(policy["alert_vl"], int_option(options, "grim_public_alert_interval", policy["alert_vl"], 1))
+    result["grim_remove_violations_after"] = 300
+    result["anticheat_learning_days"] = policy["learning_days"]
+    result["grim_context_policy"] = {"window_seconds": 30, "minimum_windows": 3,
+                                     "horizon_seconds": 300, "minimum_check_families": 2,
+                                     "maximum_event_age_seconds": 10, "cooldown_seconds": 300,
+                                     "join_respawn_world_grace_seconds": 30,
+                                     "require_confirmed_java": True}
+    return result
+
+
+def sanction_context_ready(paths, options, player):
+    """Etappe 3 extension: require verified Java/windows/families/freshness/grace/lag.
+
+    Until that implementation exists even strict with an old explicit kick=True
+    cannot execute a context-free VL kick. Xray never reaches this gate.
+    """
+    return False
+
+
+def runtime_data_paths(options, paths):
+    if str(options.get("server_type", "PAPER")).upper() == "VANILLA":
+        result = dict(paths)
+        result["data"] = Path(os.environ.get("RUNTIME_DATA_DIR", "/data"))
+        return result
+    return paths
+
+
 def active_world_name(options, data_dir=None):
     if world_manager is not None and data_dir is not None:
         try:
@@ -244,155 +307,143 @@ def dump_yaml(data):
     return yaml.safe_dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False)
 
 
-def configure_paper_world(path, engine_mode, enabled, backup_dir, dimension):
-    status = {"path": str(path), "changed": False, "created": False, "error": None}
-    original_exists = path.is_file()
-    data = safe_load_yaml(path) if original_exists else {}
-    anti = data.setdefault("anticheat", {}).setdefault("anti-xray", {})
-    if not isinstance(anti, dict):
-        data["anticheat"]["anti-xray"] = {}
-        anti = data["anticheat"]["anti-xray"]
-    if anti.get("enabled") != enabled:
-        anti["enabled"] = enabled
-        status["changed"] = True
-    if enabled and anti.get("engine-mode") != engine_mode:
-        anti["engine-mode"] = engine_mode
-        status["changed"] = True
-    if enabled and "update-radius" not in anti:
-        anti["update-radius"] = 2
-        status["changed"] = True
-    if enabled and "use-permission" not in anti:
-        anti["use-permission"] = False
-        status["changed"] = True
-    if enabled and dimension == "nether":
-        if "hidden-blocks" not in anti:
-            anti["hidden-blocks"] = ["ancient_debris", "nether_gold_ore", "nether_quartz_ore"]
-            status["changed"] = True
-        if "replacement-blocks" not in anti:
-            anti["replacement-blocks"] = ["netherrack", "basalt", "blackstone"]
-            status["changed"] = True
-    elif enabled and "hidden-blocks" not in anti and dimension == "default":
-        anti["hidden-blocks"] = ["diamond_ore", "deepslate_diamond_ore", "ancient_debris", "gold_ore", "deepslate_gold_ore", "emerald_ore", "deepslate_emerald_ore"]
-        anti["replacement-blocks"] = ["stone", "deepslate", "tuff"]
-        status["changed"] = True
-    if status["changed"] or not original_exists:
-        if original_exists:
-            backup_file(path, backup_dir)
-        text = dump_yaml(data)
-        yaml.safe_load(text)
-        atomic_write_text(path, text)
-        status["created"] = not original_exists
-    return status
-
-
 def read_anti_xray_values(path):
     if not path.is_file():
         return {}
     try:
-        data = safe_load_yaml(path)
-        anti = ((data.get("anticheat") or {}).get("anti-xray") or {})
-        if not isinstance(anti, dict):
-            return {}
-        hidden = anti.get("hidden-blocks") if isinstance(anti.get("hidden-blocks"), list) else []
-        replacement = anti.get("replacement-blocks") if isinstance(anti.get("replacement-blocks"), list) else []
-        return {
-            "enabled": anti.get("enabled"),
-            "engine_mode": anti.get("engine-mode"),
-            "use_permission": anti.get("use-permission"),
-            "hidden_blocks_count": len(hidden),
-            "replacement_blocks_count": len(replacement),
-        }
-    except Exception:
-        return {}
+        anti = safe_load_yaml(path).get("anticheat", {}).get("anti-xray", {})
+        mapping = {"enabled": "enabled", "engine-mode": "engine_mode", "use-permission": "use_permission"}
+        result = {target: anti[key] for key, target in mapping.items() if key in anti}
+        for key in ("hidden-blocks", "replacement-blocks"):
+            if key in anti:
+                result[key.replace("-", "_") + "_count"] = len(anti[key]) if isinstance(anti[key], list) else 0
+        return result
+    except (OSError, RuntimeError, AttributeError, TypeError, yaml.YAMLError):
+        return {"enabled": None, "engine_mode": None}
+
+
+def paper_world_targets(options, paths):
+    level = active_world_name(options, paths["data"])
+    root = paths["data"]
+    targets = [(root / "config/paper-world-defaults.yml", "default"),
+               (root / level / "paper-world.yml", "overworld")]
+    for dimension, suffix in (("nether", "the_nether"), ("end", "the_end")):
+        nested = root / level / "dimensions/minecraft" / suffix / "paper-world.yml"
+        split = root / (level + ("_nether" if dimension == "nether" else "_the_end")) / "paper-world.yml"
+        # Cover both layouts when both exist; otherwise choose the active layout.
+        candidates = [p for p in (nested, split) if p.parent.is_dir()]
+        for path in candidates or [split]:
+            targets.append((path, dimension))
+    return targets
+
+
+def anti_xray_status(options, paths):
+    options = effective_anticheat_config(options)
+    supported = str(options.get("server_type", "PAPER")).upper() in {"PAPER", "PURPUR"}
+    requested = supported and options["security_enabled"] and bool_option(options, "anti_xray_enabled", True)
+    defaults = read_anti_xray_values(paths["data"] / "config/paper-world-defaults.yml")
+    worlds = {}
+    for path, dimension in paper_world_targets(options, paths):
+        if dimension == "default":
+            continue
+        values = dict(defaults)
+        values.update(read_anti_xray_values(path))
+        worlds[str(path.relative_to(paths["data"]))] = {**values, "dimension": dimension}
+    active = [v for v in worlds.values() if v["dimension"] == "overworld"]
+    effective = active[0] if active else defaults
+    def protected(values):
+        enabled = values.get("enabled") is True and values.get("engine_mode") in {1, 2, 3}
+        if values.get("engine_mode") in {2, 3}:
+            enabled = enabled and bool(values.get("hidden_blocks_count") and values.get("replacement_blocks_count"))
+        return bool(enabled)
+    required_worlds = [v for v in worlds.values() if v["dimension"] == "overworld" or
+                       (v["dimension"] == "nether" and bool_option(options, "anti_xray_manage_nether", True)) or
+                       (v["dimension"] == "end" and bool_option(options, "anti_xray_manage_end", False))]
+    valid = bool(required_worlds) and all(protected(v) for v in required_worlds)
+    return {"requested": requested, "configured": bool(requested and valid),
+            "effective_config_resolved": bool(effective), "runtime_active": None, "effective_enabled": effective.get("enabled"),
+            "effective_engine_mode": effective.get("engine_mode"), "engine_mode": options["anti_xray_engine_mode"],
+            "active_world": active_world_name(options, paths["data"]), "worlds": worlds,
+            "hidden_blocks_count": effective.get("hidden_blocks_count", 0),
+            "replacement_blocks_count": effective.get("replacement_blocks_count", 0),
+            "config_files": [str(Path("config/paper-world-defaults.yml"))] + list(worlds), "restart_required": bool(safe_read_json(paths["state"] / "anti-xray-managed.json", {}).get("restart_required")),
+            "warnings": [] if valid or not requested else ["Paper build block lists/effective protection are not confirmed"], "error": None}
 
 
 def configure_anti_xray(options, paths):
-    warnings = []
-    error = None
-    files = []
-    configured = False
-    engine_mode = int_option(options, "anti_xray_engine_mode", 2)
-    if engine_mode not in {1, 2, 3}:
-        warnings.append("Invalid anti_xray_engine_mode; using 2")
-        engine_mode = 2
-    requested = bool_option(options, "security_enabled", True) and bool_option(options, "anti_xray_enabled", True)
-    server_type = str(options.get("server_type") or "PAPER").upper()
-    if server_type not in {"PAPER", "PURPUR"}:
-        warnings.append("Anti-Xray is only managed for Paper or Purpur")
-        requested = False
-    level = active_world_name(options, paths["data"])
-    targets = []
-    if bool_option(options, "anti_xray_manage_defaults", True):
-        targets.append((paths["data"] / "config" / "paper-world-defaults.yml", "default"))
-    if bool_option(options, "anti_xray_manage_nether", True):
-        nether = paths["data"] / level / "dimensions" / "minecraft" / "the_nether" / "paper-world.yml"
-        if nether.is_file():
-            targets.append((nether, "nether"))
+    options = effective_anticheat_config(options)
+    if str(options.get("server_type", "PAPER")).upper() not in {"PAPER", "PURPUR"}:
+        return anti_xray_status(options, paths)
+    ownership_path = paths["state"] / "anti-xray-managed.json"
+    ownership = safe_read_json(ownership_path, {})
+    owned = ownership.setdefault("files", {})
+    requested = options["security_enabled"] and bool_option(options, "anti_xray_enabled", True)
+    legacy = read_state(paths).get("security", {}).get("anti_xray", {})
+    legacy_files = legacy.get("config_files", []) if legacy.get("requested") else []
+    changed = False
+    targets = {str(p.relative_to(paths["data"])): (p, d) for p, d in paper_world_targets(options, paths)}
+    # Restore previously managed worlds too, even after a world/management switch.
+    for relative in set(owned) | set(legacy_files):
+        path = paths["data"] / relative
+        # Recorded ownership may outlive the active world. Never follow a record
+        # outside the data root when recovering an older ownership list.
+        if not path.resolve().is_relative_to(paths["data"].resolve()):
+            raise ValueError("Managed Anti-Xray path leaves data root")
+        targets.setdefault(relative, (path, "old"))
+    for relative, (path, dimension) in targets.items():
+        manage = requested and dimension != "old"
+        if dimension == "default":
+            manage = manage and bool_option(options, "anti_xray_manage_defaults", True)
+        if dimension == "nether":
+            manage = manage and bool_option(options, "anti_xray_manage_nether", True)
+        data = safe_load_yaml(path)
+        anti = data.setdefault("anticheat", {}).setdefault("anti-xray", {})
+        before = copy.deepcopy(anti)
+        record = owned.get(relative, {})
+        if not manage:
+            if not record and relative in legacy_files and anti.get("enabled") is True:
+                anti["enabled"] = False
+            for key, previous in record.get("before", {}).items():
+                if anti.get(key) == record.get("after", {}).get(key):
+                    if previous["exists"]:
+                        anti[key] = previous["value"]
+                    else:
+                        anti.pop(key, None)
+            owned.pop(relative, None)
         else:
-            warnings.append("No active Nether paper-world.yml found; using paper-world-defaults.yml only")
-    if bool_option(options, "anti_xray_manage_end", False):
-        end = paths["data"] / level / "dimensions" / "minecraft" / "the_end" / "paper-world.yml"
-        if end.is_file():
-            targets.append((end, "end"))
-        else:
-            warnings.append("No active End paper-world.yml found; using paper-world-defaults.yml only")
-    try:
-        for path, dimension in targets:
-            result = configure_paper_world(path, engine_mode, requested, paths["backups"], dimension)
-            files.append(str(path.relative_to(paths["data"])))
-            configured = configured or result["changed"] or path.is_file()
-    except Exception as exc:
-        error = str(exc)
-        warnings.append(error)
-    effective_path = next((path for path, dimension in targets if dimension == "default" and path.is_file()), None)
-    if effective_path is None:
-        effective_path = next((path for path, _dimension in targets if path.is_file()), None)
-    effective = read_anti_xray_values(effective_path) if effective_path else {}
-    hidden_count = int(effective.get("hidden_blocks_count") or 0)
-    replacement_count = int(effective.get("replacement_blocks_count") or 0)
-    if requested and engine_mode in {2, 3} and (hidden_count == 0 or replacement_count == 0):
-        warnings.append("Anti-Xray block lists are empty or missing; protection may be weak")
-    return {
-        "requested": requested,
-        "configured": configured if requested else False,
-        "effective_config_resolved": bool(effective),
-        "active_world": level,
-        "effective_enabled": effective.get("enabled"),
-        "effective_engine_mode": effective.get("engine_mode"),
-        "use_permission": effective.get("use_permission"),
-        "hidden_blocks_count": hidden_count,
-        "replacement_blocks_count": replacement_count,
-        "engine_mode": engine_mode,
-        "default_world_managed": bool_option(options, "anti_xray_manage_defaults", True),
-        "nether_managed": bool_option(options, "anti_xray_manage_nether", True),
-        "end_managed": bool_option(options, "anti_xray_manage_end", False),
-        "config_files": files,
-        "restart_required": False,
-        "warnings": warnings,
-        "error": error,
-    }
+            values = {"enabled": dimension != "end" or bool_option(options, "anti_xray_manage_end", False),
+                      "engine-mode": options["anti_xray_engine_mode"], "update-radius": 2}
+            original = record.get("before", {})
+            for key, value in values.items():
+                if key not in original:
+                    original[key] = {"exists": key in anti, "value": anti.get(key)}
+                anti[key] = value
+            owned[relative] = {"before": original, "after": values}
+        if anti != before:
+            backup_file(path, paths["backups"])
+            atomic_write_text(path, dump_yaml(data))
+            changed = True
+    ownership["restart_required"] = changed or bool(ownership.get("restart_required"))
+    if options.get("_controlled_start"):
+        ownership["restart_required"] = False
+    atomic_write_json(ownership_path, ownership)
+    result = anti_xray_status(options, paths)
+    result["restart_required"] = ownership["restart_required"]
+    return result
 
 
 def jar_plugin_name(path):
     try:
-        with zipfile.ZipFile(path) as jar:
-            for name in ("plugin.yml", "paper-plugin.yml"):
-                if name in jar.namelist():
-                    text = jar.read(name).decode("utf-8", errors="replace")
-                    match = re.search(r"(?im)^name:\s*['\"]?([^'\"\r\n#]+)", text)
-                    if match:
-                        return match.group(1).strip()
-    except (OSError, zipfile.BadZipFile):
+        return plugin_service.descriptor(path.read_bytes())["name"]
+    except (OSError, ValueError, zipfile.BadZipFile, yaml.YAMLError):
         return ""
-    return ""
 
 
 def is_grim_jar(path):
     if not path.is_file() or path.stat().st_size < MIN_GRIM_JAR_BYTES:
         return False
-    name_match = any(re.match(pattern, path.name, re.IGNORECASE) for pattern in GRIM_PATTERNS)
     plugin_name = jar_plugin_name(path).lower()
-    return name_match and ("grim" in plugin_name or plugin_name == "grimac")
+    return plugin_name == "grimac"
 
 
 def find_grim_jars(directory):
@@ -400,9 +451,33 @@ def find_grim_jars(directory):
         return []
     candidates = []
     for path in sorted(directory.glob("*.jar"), key=lambda item: item.name.lower()):
-        if any(re.match(pattern, path.name, re.IGNORECASE) for pattern in GRIM_PATTERNS):
+        if plugin_service.identity(path) == "grimac":
             candidates.append(path)
     return candidates
+
+
+def grim_initial_config(content, options):
+    """Use this exact build's defaults only; never replace a user's punishments."""
+    with zipfile.ZipFile(io.BytesIO(content)) as jar:
+        if "punishments.yml" not in jar.namelist():
+            return {}
+        if jar.getinfo("punishments.yml").file_size > MAX_YAML_BYTES:
+            raise ValueError("Grim punishment template too large")
+        document = yaml.safe_load(jar.read("punishments.yml"))
+    if not isinstance(document, dict) or not isinstance(document.get("Punishments"), dict):
+        raise ValueError("Invalid Grim punishment template")
+    policy = effective_anticheat_config(options)
+    for category in document["Punishments"].values():
+        category["remove-violations-after"] = 300
+        commands = []
+        for command in category.get("commands", []):
+            action = str(command).split(" ", 1)[-1].strip()
+            # Preserve native setbacks; add only private Grim alerts.
+            if action == "[setback]":
+                commands.append(command)
+        commands.append(f"{policy['grim_public_alert_threshold']}:{policy['grim_public_alert_interval']} [alert]")
+        category["commands"] = commands
+    return {"punishments.yml": dump_yaml(document)}
 
 
 def validate_downloaded_grim(path, expected_sha512=""):
@@ -420,7 +495,7 @@ def validate_downloaded_grim(path, expected_sha512=""):
     if not zipfile.is_zipfile(path):
         raise RuntimeError("downloaded Grim file is not a valid jar")
     plugin_name = jar_plugin_name(path).lower()
-    if "grim" not in plugin_name:
+    if plugin_name != "grimac":
         raise RuntimeError("downloaded jar does not identify as Grim")
 
 
@@ -579,15 +654,6 @@ def download_file(url, target, timeout=60):
             shutil.copyfileobj(response, handle)
 
 
-def move_to_disabled(path, paths):
-    paths["disabled_plugins"].mkdir(parents=True, exist_ok=True)
-    destination = paths["disabled_plugins"] / path.name
-    if destination.exists():
-        destination = paths["disabled_plugins"] / f"{path.stem}-{now_stamp()}{path.suffix}"
-    shutil.move(str(path), str(destination))
-    return destination
-
-
 def read_latest_log(paths, max_bytes=750_000):
     path = paths["data"] / "logs" / "latest.log"
     if not path.is_file():
@@ -711,6 +777,7 @@ def parse_grim_runtime_status(paths):
 
 @security_locked(1)
 def prepare_grim(options, paths):
+    options = effective_anticheat_config(options)
     requested = bool_option(options, "security_enabled", True) and bool_option(options, "grim_enabled", True)
     auto_update = bool_option(options, "grim_auto_update", True)
     auto_compatible_beta = bool_option(options, "grim_auto_compatible_beta", True)
@@ -723,7 +790,6 @@ def prepare_grim(options, paths):
     warnings = []
     error = None
     active = plugins / GRIM_ACTIVE
-    disabled = plugins / GRIM_DISABLED
     latest_info = None
     latest = None
     latest_available = None
@@ -733,51 +799,33 @@ def prepare_grim(options, paths):
     if requested and str(options.get("server_type") or "PAPER").upper() == "VANILLA":
         requested = False
         warnings.append("Grim requires Paper or Purpur; Vanilla cannot load Grim")
+    if options.get("_controlled_start"):
+        plugin_service.apply_pending(paths["data"], controlled_start=True)
+    record = plugin_service.status(paths["data"], "grimac")
     if not requested:
-        if active.exists():
-            if disabled.exists():
-                backup_file(active, paths["plugin_backups"], keep=2)
-                active.unlink()
-            else:
-                active.replace(disabled)
+        if find_grim_jars(plugins):
+            plugin_service.disable(paths["data"], "grimac", user=False)
             changed = True
-        for candidate in find_grim_jars(plugins):
-            if candidate.name != GRIM_ACTIVE:
-                move_to_disabled(candidate, paths)
-                warnings.append(f"Disabled extra Grim jar {candidate.name}")
-        return {
-            "requested": False,
-            "installed": disabled.exists() or active.exists(),
-            "enabled_on_disk": False,
-            "loaded": None,
-            "compatible": None,
-            "version": None,
-            "latest_version": None,
-            "latest_stable_version": None,
-            "latest_available_version": None,
-            "latest_available_channel": None,
-            "download_source": None,
-            "update_available": False,
-            "auto_update": auto_update,
-            "auto_compatible_beta": auto_compatible_beta,
-            "update_channel": update_channel,
-            "restart_required": changed,
-            "warnings": warnings,
-            "error": None,
-        }
-    if disabled.is_file() and not active.exists():
-        disabled.replace(active)
-        changed = True
-    for candidate in find_grim_jars(paths["disabled_plugins"]):
-        if not active.exists():
-            shutil.move(str(candidate), str(active))
-            changed = True
-            break
-    for candidate in find_grim_jars(plugins):
-        if candidate.name != GRIM_ACTIVE:
-            move_to_disabled(candidate, paths)
-            warnings.append(f"Disabled extra Grim jar {candidate.name}")
-            changed = True
+        if options.get("_controlled_start"):
+            plugin_service.apply_pending(paths["data"], controlled_start=True)
+        return {"requested": False, "installed": bool(find_grim_jars(plugins)),
+                "enabled_on_disk": bool(find_grim_jars(plugins)), "healthy": None,
+                "restart_required": changed and not options.get("_controlled_start"),
+                "warnings": [], "error": None}
+    if record.get("user_disabled"):
+        if options.get("_grim_explicit_enable"):
+            plugin_service.restore(paths["data"], "grimac", explicit=True)
+        else:
+            return {"requested": True, "installed": bool(find_grim_jars(plugins)),
+                    "enabled_on_disk": bool(find_grim_jars(plugins)), "healthy": False,
+                    "user_disabled": True, "restart_required": bool(record.get("pending")),
+                    "warnings": ["Grim vom Nutzer deaktiviert"], "error": "Grim vom Nutzer deaktiviert"}
+    elif not find_grim_jars(plugins) and not record.get("pending"):
+        plugin_service.restore(paths["data"], "grimac", explicit=bool(options.get("_grim_explicit_enable")))
+    if options.get("_controlled_start"):
+        plugin_service.apply_pending(paths["data"], controlled_start=True)
+    jars = find_grim_jars(plugins)
+    active = jars[0] if jars else plugins / GRIM_ACTIVE
     try:
         latest_info = latest_modrinth_grim_info(server_minecraft_version(options, paths))
         latest = latest_info.get("stable")
@@ -797,23 +845,28 @@ def prepare_grim(options, paths):
     except Exception as exc:
         warnings.append(f"Could not check latest Grim release: {exc}")
     try:
-        should_download = not active.exists()
-        if latest and auto_update and active.exists():
-            meta = read_state(paths).get("grim", {})
-            should_download = meta.get("version") not in {"", latest.get("version")}
+        explicit = bool(options.get("_grim_install_requested"))
+        should_download = explicit or (not active.exists() and VERIFIED_GRIM_BUILD is not None)
+        if not active.exists() and not should_download and not plugin_service.status(paths["data"], "grimac").get("pending"):
+            error = error or "No verified Grim build pinned; explicit installation required"
+            warnings.append(error)
         if latest and should_download:
+            if not explicit and (latest.get("version") != VERIFIED_GRIM_BUILD.get("version") or
+                                 latest.get("sha512") != VERIFIED_GRIM_BUILD.get("sha512") or
+                                 server_minecraft_version(options, paths) not in VERIFIED_GRIM_BUILD.get("minecraft_versions", [])):
+                raise RuntimeError("Catalog release differs from verified Grim pin")
             tmp = plugins / GRIM_DOWNLOAD
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
             download_file(latest["url"], tmp)
             validate_downloaded_grim(tmp, latest.get("sha512"))
-            if active.exists():
-                backup_file(active, paths["plugin_backups"], keep=2)
-            tmp.replace(active)
-            jar_installed = True
+            plugin_service.stage(paths["data"], tmp.read_bytes(), latest.get("sha512"),
+                                 latest["url"], managed=True, explicit=explicit or VERIFIED_GRIM_BUILD is not None, expected_id="grimac",
+                                 initial_config=grim_initial_config(tmp.read_bytes(), options))
+            tmp.unlink()
             changed = True
+            if options.get("_controlled_start"):
+                plugin_service.apply_pending(paths["data"], controlled_start=True)
+                active = find_grim_jars(plugins)[0]
+                jar_installed = True
     except Exception as exc:
         error = str(exc)
         warnings.append(error)
@@ -822,12 +875,15 @@ def prepare_grim(options, paths):
         except OSError:
             pass
     installed = active.is_file()
-    datastore_config = configure_grim_datastore_server_name(options, paths) if installed else {"changed": False, "server_name": active_server_label(options, paths["data"]), "files": []}
+    datastore_config = configure_grim_datastore_server_name(options, paths) if installed and options.get("_controlled_start") else {"changed": False, "server_name": active_server_label(options, paths["data"]), "files": []}
     if datastore_config.get("changed"):
         warnings.append(f"Updated Grim datastore serverName to {datastore_config.get('server_name')}")
         changed = True
     state_meta = read_state(paths).get("grim", {})
     installed_version = state_meta.get("installed_version") or state_meta.get("version")
+    service_record = plugin_service.status(paths["data"], "grimac")
+    if service_record.get("enabled"):
+        installed_version = service_record.get("version") or installed_version
     if latest and jar_installed:
         installed_version = latest.get("version")
     runtime = parse_grim_runtime_status(paths)
@@ -871,7 +927,7 @@ def prepare_grim(options, paths):
         "datastore_server_name": datastore_config.get("server_name"),
         "datastore_config_files": datastore_config.get("files", []),
         "update_channel": update_channel,
-        "restart_required": changed,
+        "restart_required": bool((changed or service_record.get("pending")) and not options.get("_controlled_start")),
         "warnings": warnings + runtime.get("runtime_warnings", []),
         "error": runtime.get("runtime_error") or error,
     }
@@ -975,6 +1031,8 @@ def save_punishments(paths, raw_text, expected_sha=None, force=False):
 
 @security_locked(0)
 def append_event(paths, event):
+    if getattr(_security_lock_local, "suppress_events", False):
+        return
     paths["state"].mkdir(parents=True, exist_ok=True)
     payload = {
         "id": str(event.get("id") or uuid.uuid4()),
@@ -1548,6 +1606,7 @@ def execute_autokick(paths, options, player, rule_key, rule, context):
 @security_locked()
 def evaluate_grim_sanction(paths, options, player, *, vl=None, key="", confidence="high", contexts=None):
     """Single decision path for Grim VL and combination kicks. Never bans or Xray."""
+    options = effective_anticheat_config(options)
     config = read_autokick_config(paths)
     root = config["security_autokick"]
     rule_key, rule = "grim_vl", {}
@@ -1577,6 +1636,8 @@ def evaluate_grim_sanction(paths, options, player, *, vl=None, key="", confidenc
                 return {"executed": False, "reason": "rule_disabled"}
             if not rule.get("autokick", False):
                 return {"executed": False, "reason": "rule_autokick_disabled"}
+        if not sanction_context_ready(paths, options, player):
+            return {"executed": False, "reason": "context_gate_pending_etappe3"}
         if not safe_player(player):
             return {"executed": False, "reason": "invalid_player"}
         now = time.time()
@@ -1606,7 +1667,7 @@ def evaluate_grim_sanction(paths, options, player, *, vl=None, key="", confidenc
         if key in stats:
             stats[key]["last_kick"] = iso_now()
             write_combination_stats(paths, stats)
-    elif rule and rule.get("enabled", True) and rule.get("rcon_alert_target", "off") != "off":
+    elif options.get("grim_public_alerts") and rule and rule.get("enabled", True) and rule.get("rcon_alert_target", "off") != "off":
         override = copy.deepcopy(options)
         override["rcon_alert_target"] = rule["rcon_alert_target"]
         override["rcon_alert_players"] = ",".join(rule.get("rcon_alert_players") or [])
@@ -1828,6 +1889,9 @@ def tellraw_command(player, message):
 
 
 def rcon_security_alert(options, command, paths=None, severity="medium"):
+    options = effective_anticheat_config(options)
+    if not options["security_enabled"]:
+        return {"sent": False, "reason": "Security disabled"}
     target = option_text(options, "rcon_alert_target", "all")
     if target not in {"off", "all", "ops", "named_players"}:
         target = "all"
@@ -1973,6 +2037,8 @@ def record_xray_observation(paths, options, observation):
 
 
 def xray_suspicion_status(options, paths):
+    options = effective_anticheat_config(options)
+    paths = runtime_data_paths(options, paths)
     enabled = bool_option(options, "security_enabled", True) and bool_option(options, "xray_suspicion_enabled", True)
     rules = load_xray_rules(paths, options)
     threshold = int(rules.get("alert_threshold") or 120)
@@ -2136,7 +2202,7 @@ def stat_file_player_name(path, uuid_names):
 
 
 def xray_stats_dirs(paths, options):
-    root = paths["data"]
+    root = runtime_data_paths(options, paths)["data"]
     active_world = active_world_name(options, paths["data"])
     candidates = [
         root / active_world / "stats",
@@ -2173,6 +2239,7 @@ def mined_stats_from_file(path):
 
 @security_locked(0)
 def collect_xray_stats_events(paths, options, max_new=200):
+    paths = runtime_data_paths(options, paths)
     if max_new <= 0 or not bool_option(options, "xray_suspicion_enabled", True):
         return 0
     stats_dirs = xray_stats_dirs(paths, options)
@@ -2737,15 +2804,23 @@ def trim_events(paths, max_entries):
 
 @security_locked(1)
 def events_status(options, paths):
+    options = effective_anticheat_config(options)
     enabled = bool_option(options, "security_enabled", True) and bool_option(options, "grim_event_log_enabled", True)
     max_entries = int_option(options, "grim_event_log_max_entries", DEFAULT_EVENT_LIMIT, 50, 5000)
-    if enabled:
-        collect_grim_log_events(paths, options)
-        finalize_stale_combinations(paths, options)
-        collect_xray_bridge_events(paths, options)
-        collect_xray_stats_events(paths, options)
-        trim_events(paths, max_entries)
-    events = get_security_events(paths, limit=max_entries)
+    if bool_option(options, "security_enabled", True):
+        evaluation_paths = runtime_data_paths(options, paths)
+        previous = getattr(_security_lock_local, "suppress_events", False)
+        _security_lock_local.suppress_events = not enabled
+        try:
+            collect_grim_log_events(evaluation_paths, options)
+            finalize_stale_combinations(paths, options)
+            collect_xray_bridge_events(evaluation_paths, options)
+            collect_xray_stats_events(evaluation_paths, options)
+        finally:
+            _security_lock_local.suppress_events = previous
+        if enabled:
+            trim_events(paths, max_entries)
+    events = get_security_events(paths, limit=max_entries) if enabled else []
     return {
         "enabled": enabled,
         "source": "logparser",
@@ -2757,6 +2832,7 @@ def events_status(options, paths):
 
 
 def punishments_status(options, paths):
+    options = effective_anticheat_config(options)
     managed = bool_option(options, "security_enabled", True) and bool_option(options, "grim_punishments_managed", True)
     if not paths["punishments"].is_file():
         return {
@@ -2779,7 +2855,17 @@ def punishments_status(options, paths):
     try:
         document = load_punishments(paths)
         commands = sum(len(category["commands"]) for category in document["categories"])
-        text = document["raw"]
+        # Only recognized scheduled commands can act. Comments and words in
+        # alert/message arguments are not native kick/ban commands.
+        actions = []
+        if document["valid"]:
+            for category in document["categories"]:
+                for command in category["commands"]:
+                    match = re.fullmatch(r"\d+:\d+\s+(.+)", command.strip()) if isinstance(command, str) else None
+                    if match:
+                        actions.append(match[1])
+        plugin_kick = any(re.match(r"(?:minecraft:)?kick\s+%player%(?:\s|$)", action, re.IGNORECASE) for action in actions)
+        plugin_ban = any(re.match(r"(?:minecraft:)?ban\s+%player%(?:\s|$)", action, re.IGNORECASE) for action in actions)
         return {
             "managed": managed,
             "initialized": True,
@@ -2787,9 +2873,12 @@ def punishments_status(options, paths):
             "valid": document["valid"],
             "categories": len(document["categories"]),
             "commands": commands,
-            "public_alerts_detected": "tellraw @a" in text,
-            "kick_actions_detected": bool(re.search(r"\bkick\s+%player%", text)),
-            "ban_actions_detected": bool(re.search(r"\bban\s+%player%", text)),
+            "public_alerts_detected": any(re.match(r"(?:minecraft:)?tellraw\s+@a(?:\s|$)", action, re.IGNORECASE) for action in actions),
+            "plugin_kick_actions_detected": plugin_kick,
+            "kick_actions_detected": plugin_kick and parse_grim_runtime_status(paths).get("healthy") is True,
+            "addon_kick_enabled": False,
+            "addon_kick_blocker": "context_gate_pending_etappe3" if options["grim_kick_enabled"] else "profile_or_option",
+            "ban_actions_detected": plugin_ban,
             "last_modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(paths["punishments"].stat().st_mtime)) if paths["punishments"].is_file() else None,
             "last_backup": newest_backup_iso(paths["backups"], "punishments-*.yml"),
             "reload_supported": False,
@@ -2884,15 +2973,17 @@ def fix_viaversion_placement_rotation(paths):
 
 @security_locked(1)
 def prepare_security(options, paths):
+    options = effective_anticheat_config(options)
     paths["state"].mkdir(parents=True, exist_ok=True)
     if not bool_option(options, "security_enabled", True):
         grim = prepare_grim(options, paths)
+        anti = configure_anti_xray(options, paths)
         payload = {
             "enabled": False,
             "healthy": True,
-            "restart_required": grim.get("restart_required", False),
+            "restart_required": bool(grim.get("restart_required") or anti.get("restart_required")),
             "warnings": ["Security disabled"],
-            "anti_xray": {"requested": False, "configured": False, "engine_mode": int_option(options, "anti_xray_engine_mode", 2), "config_files": [], "warnings": [], "error": None},
+            "anti_xray": anti,
             "grim": grim,
             "punishments": punishments_status(options, paths),
             "events": events_status(options, paths),
@@ -2939,72 +3030,86 @@ def prepare_security(options, paths):
 
 @security_locked(1)
 def get_security_status(options, paths):
+    options = effective_anticheat_config(options)
     stored = read_state(paths).get("security")
-    if isinstance(stored, dict):
-        if isinstance(stored.get("grim"), dict):
-            runtime = parse_grim_runtime_status(paths)
-            for key in (
-                "plugin_discovered",
-                "loaded",
-                "enabled",
-                "packet_manager_active",
-                "commands_registered",
-                "healthy",
-                "runtime_compatible",
-                "runtime_detection",
-                "detected_server_version_by_grim",
-                "runtime_error",
-                "grim_reported_update",
-                "runtime_version",
-            ):
-                stored["grim"][key] = runtime.get(key)
-            if runtime.get("runtime_error"):
-                stored["grim"]["error"] = runtime["runtime_error"]
-            if runtime.get("runtime_version") and not stored["grim"].get("installed_version"):
-                stored["grim"]["installed_version"] = runtime["runtime_version"]
-                stored["grim"]["version"] = runtime["runtime_version"]
-            if runtime.get("runtime_warnings"):
-                stored["grim"]["warnings"] = list(dict.fromkeys((stored["grim"].get("warnings") or []) + runtime["runtime_warnings"]))
-            log_update = runtime.get("grim_reported_update")
-            current_available = stored["grim"].get("latest_available_version")
-            catalog_source = (stored["grim"].get("latest_available_source") == "modrinth"
-                              or stored["grim"].get("download_source") == "modrinth")
-            if log_update and not catalog_source and (not current_available or version_newer(log_update["version"], current_available)):
-                stored["grim"]["latest_available_version"] = log_update["version"]
-                stored["grim"]["latest_available_channel"] = log_update["channel"]
-                stored["grim"]["latest_available_source"] = "grim_log"
-                installed_version = stored["grim"].get("installed_version") or stored["grim"].get("version")
-                stored["grim"]["update_available"] = bool(installed_version and version_newer(log_update["version"], installed_version))
-        stored["punishments"] = punishments_status(options, paths)
-        stored["events"] = events_status(options, paths)
-        stored["xray_suspicion"] = xray_suspicion_status(options, paths)
-        stored["grim_score"] = grim_score_status(options, paths)
-        stored["overview"] = security_overview_status(options, paths)
-        stored["autokick"] = autokick_status(options, paths)
-        stored["via_version"] = via_version_status(paths)
-        stored["bedrock_compatibility"] = bedrock_compatibility(options, paths)
-        warnings = []
-        for section in ("anti_xray", "grim", "punishments"):
-            value = stored.get(section)
-            if isinstance(value, dict):
-                warnings.extend(value.get("warnings") or [])
-        if stored["via_version"].get("warning"):
-            warnings.append(stored["via_version"]["warning"])
-        stored["warnings"] = list(dict.fromkeys(warnings))
-        grim_required = isinstance(stored.get("grim"), dict) and stored["grim"].get("requested")
-        if grim_required and stored["grim"].get("healthy") is None:
-            stored["warnings"].append("Grim runtime status is not confirmed yet")
-        grim_runtime_ok = (not grim_required) or stored["grim"].get("healthy") is True
-        stored["healthy"] = not (
-            not grim_runtime_ok
-            or
-            (isinstance(stored.get("grim"), dict) and stored["grim"].get("healthy") is False)
-            or stored.get("via_version", {}).get("warning")
-            or stored.get("punishments", {}).get("error")
-            or stored.get("anti_xray", {}).get("error")
-        )
-        return stored
-    return prepare_security(options, paths)
+    if not isinstance(stored, dict):
+        stored = {}
+    if not isinstance(stored.get("grim"), dict):
+        stored["grim"] = {}
+    runtime = parse_grim_runtime_status(paths)
+    plugin = plugin_service.status(paths["data"], "grimac")
+    stored["grim"]["user_disabled"] = plugin.get("user_disabled", False)
+    jars = find_grim_jars(paths["plugins"])
+    stored["grim"]["installed"] = bool(jars)
+    stored["grim"]["enabled_on_disk"] = bool(jars)
+    installed_version = plugin_service.descriptor(jars[0].read_bytes())["version"] if jars else None
+    stored["grim"]["installed_version"] = installed_version
+    stored["grim"]["version"] = installed_version
+    stored["grim"]["restart_required"] = bool(plugin.get("pending"))
+    stored["grim"]["requested"] = bool(options["security_enabled"] and bool_option(options, "grim_enabled", True)
+                                        and str(options.get("server_type", "PAPER")).upper() != "VANILLA")
+    for key in (
+        "plugin_discovered",
+        "loaded",
+        "enabled",
+        "packet_manager_active",
+        "commands_registered",
+        "healthy",
+        "runtime_compatible",
+        "runtime_detection",
+        "detected_server_version_by_grim",
+        "runtime_error",
+        "grim_reported_update",
+        "runtime_version",
+    ):
+        stored["grim"][key] = runtime.get(key)
+    if runtime.get("runtime_error"):
+        stored["grim"]["error"] = runtime["runtime_error"]
+    if runtime.get("runtime_warnings"):
+        stored["grim"]["warnings"] = list(dict.fromkeys((stored["grim"].get("warnings") or []) + runtime["runtime_warnings"]))
+    log_update = runtime.get("grim_reported_update")
+    current_available = stored["grim"].get("latest_available_version")
+    catalog_source = (stored["grim"].get("latest_available_source") == "modrinth"
+                      or stored["grim"].get("download_source") == "modrinth")
+    if log_update and not catalog_source and (not current_available or version_newer(log_update["version"], current_available)):
+        stored["grim"]["latest_available_version"] = log_update["version"]
+        stored["grim"]["latest_available_channel"] = log_update["channel"]
+        stored["grim"]["latest_available_source"] = "grim_log"
+    available_version = stored["grim"].get("latest_available_version")
+    stored["grim"]["update_available"] = bool(installed_version and available_version
+                                               and version_newer(available_version, installed_version))
+    stored["enabled"] = options["security_enabled"]
+    stored["anti_xray"] = anti_xray_status(options, paths)
+    stored["punishments"] = punishments_status(options, paths)
+    stored["events"] = events_status(options, paths)
+    stored["xray_suspicion"] = xray_suspicion_status(options, paths)
+    stored["grim_score"] = grim_score_status(options, paths)
+    stored["overview"] = security_overview_status(options, paths)
+    stored["autokick"] = autokick_status(options, paths)
+    stored["via_version"] = via_version_status(paths)
+    stored["bedrock_compatibility"] = bedrock_compatibility(options, paths)
+    warnings = []
+    for section in ("anti_xray", "grim", "punishments"):
+        value = stored.get(section)
+        if isinstance(value, dict):
+            warnings.extend(value.get("warnings") or [])
+    if stored["via_version"].get("warning"):
+        warnings.append(stored["via_version"]["warning"])
+    stored["warnings"] = list(dict.fromkeys(warnings))
+    grim_required = isinstance(stored.get("grim"), dict) and stored["grim"].get("requested")
+    if grim_required and stored["grim"].get("healthy") is None:
+        stored["warnings"].append("Grim runtime status is not confirmed yet")
+    grim_runtime_ok = (not grim_required) or stored["grim"].get("healthy") is True
+    stored["healthy"] = not (
+        not grim_runtime_ok
+        or
+        (isinstance(stored.get("grim"), dict) and stored["grim"].get("healthy") is False)
+        or stored.get("via_version", {}).get("warning")
+        or stored.get("punishments", {}).get("error")
+        or stored.get("anti_xray", {}).get("error")
+    )
+    stored["restart_required"] = any(stored.get(section, {}).get("restart_required", False) for section in ("anti_xray", "grim", "punishments"))
+    return stored
 
 
 def read_options_json(path):
@@ -3013,6 +3118,50 @@ def read_options_json(path):
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+
+
+def configure_connection_throttle(root, bedrock_enabled=False):
+    root = Path(root)
+    path = root / "bukkit.yml"
+    data = safe_load_yaml(path)
+    settings = data.setdefault("settings", {})
+    if "connection-throttle" in settings:
+        return {"changed": False, "reason": "explicit_value", "value": settings["connection-throttle"]}
+    spigot = safe_load_yaml(root / "spigot.yml")
+    paper = safe_load_yaml(root / "config/paper-global.yml")
+    proxy = spigot.get("settings", {}).get("bungeecord", False) or paper.get("proxies", {}).get("velocity", {}).get("enabled", False)
+    geyser = bool(plugin_service.inventory(root, "geyser-spigot"))
+    if bedrock_enabled or proxy or geyser:
+        return {"changed": False, "reason": "proxy_or_geyser_requires_explicit_configuration"}
+    settings["connection-throttle"] = 4000
+    atomic_write_text(path, dump_yaml(data))
+    return {"changed": True, "value": 4000}
+
+
+def harden_server_properties(path, options):
+    """Fill absent keys only in the addon's runtime file; explicit values win."""
+    path = Path(path).resolve()  # Preserve the add-on storage symlink.
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    existing = {}
+    for line in text.splitlines():
+        if line.lstrip().startswith(("#", "!")):
+            continue
+        match = re.match(r"\s*([^\s=:]+)\s*[=:]\s*(.*?)\s*$", line)
+        if match:
+            existing[match[1]] = match[2]
+    defaults = {"online-mode": str(options.get("online_mode", True)).lower(),
+                "prevent-proxy-connections": "false", "network-compression-threshold": "256",
+                "max-tick-time": "60000", "enable-command-block": str(options.get("enable_command_block", False)).lower(),
+                "rate-limit": "0"}
+    if not bool_option(options, "bedrock_enabled", False):
+        defaults["enforce-secure-profile"] = "true"
+    additions = {key: value for key, value in defaults.items() if key not in existing}
+    if additions:
+        atomic_write_text(path, text + ("\n" if text and not text.endswith("\n") else "") +
+                          "".join(f"{key}={value}\n" for key, value in additions.items()))
+    return {**defaults, **existing}
 
 
 def main():
@@ -3025,8 +3174,10 @@ def main():
     parser.add_argument("--expected-sha", default="")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--runtime-summary", action="store_true")
+    parser.add_argument("--controlled-start", action="store_true")
     args = parser.parse_args()
     options = read_options_json(args.options_file)
+    options["_controlled_start"] = args.controlled_start
     paths = data_paths(args.data_dir)
     try:
         if args.action == "prepare":

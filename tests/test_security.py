@@ -30,6 +30,9 @@ security = importlib.import_module("security")
 plugin_browser = importlib.import_module("plugin_browser")
 
 
+from test_security_etappe23 import jar as plugin_jar
+
+
 def base_options():
     options = options_config.PACKAGED_DEFAULTS.copy()
     options.update({"server_type": "PAPER", "active_world": "world", "level_name": "world"})
@@ -56,7 +59,7 @@ class SecurityTests(unittest.TestCase):
             config = paths["data"] / "config" / "paper-world-defaults.yml"
             config.parent.mkdir(parents=True)
             config.write_text(
-                "anticheat:\n  anti-xray:\n    enabled: false\n    engine-mode: 1\n    hidden-blocks:\n      - custom_ore\n",
+                "anticheat:\n  anti-xray:\n    enabled: false\n    engine-mode: 1\n    hidden-blocks:\n      - custom_ore\n    replacement-blocks: [stone]\n",
                 encoding="utf-8",
             )
             result = security.configure_anti_xray(base_options(), paths)
@@ -101,15 +104,16 @@ class SecurityTests(unittest.TestCase):
             paths = security.data_paths(tmp)
             paths["plugins"].mkdir(parents=True)
             jar = paths["plugins"] / "GrimAC.jar"
-            jar.write_text("existing", encoding="utf-8")
+            jar.write_bytes(plugin_jar())
             config = paths["plugins"] / "GrimAC" / "punishments.yml"
             config.parent.mkdir()
             config.write_text("Punishments: {}\n", encoding="utf-8")
             options = base_options()
             options["security_enabled"] = False
+            options["_controlled_start"] = True
             result = security.prepare_grim(options, paths)
             self.assertFalse((paths["plugins"] / "GrimAC.jar").exists())
-            self.assertTrue((paths["plugins"] / "GrimAC.jar.disabled").is_file())
+            self.assertTrue(any(security.plugin_service.identity(p) == "grimac" for p in paths["disabled_plugins"].glob("*.jar")))
             self.assertTrue(config.is_file())
             self.assertFalse(result["enabled_on_disk"])
 
@@ -253,13 +257,16 @@ class SecurityTests(unittest.TestCase):
             options = base_options()
             result = security.evaluate_combination_autokick(paths, options, "Miner", "Fly|Speed|Timer", "high", [])
             self.assertFalse(result["executed"])
-            self.assertEqual(result["reason"], "global_autokick_disabled")
+            self.assertEqual(result["reason"], "grim_kick_disabled")
 
     def test_autokick_matching_rule_kicks_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = security.data_paths(tmp)
             options = base_options()
-            options.update({"enable_rcon": True, "rcon_password": "secret"})
+            options.update({"enable_rcon": True, "rcon_password": "secret", "anticheat_profile": "strict", "grim_kick_enabled": True})
+            gate = patch.object(security, "sanction_context_ready", return_value=True)
+            gate.start()
+            self.addCleanup(gate.stop)
             config = security.read_autokick_config(paths)
             config["security_autokick"]["enabled"] = True
             config["security_autokick"]["rules"]["Fly|Speed|Timer"] = security.sanitize_autokick_rule(
@@ -631,6 +638,7 @@ class PluginBrowserPermissionsTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="plugin-browser-", dir=scratch))
         self.options = {"ingress_admin_password": "test-password", "ingress_admin_users": "owner"}
         for name, value in {
+            "DATA_DIR": self.root,
             "FOLDERS": {key: self.root / key for key in ("plugins", "mods")},
             "DISABLED_PLUGINS_DIR": self.root / "plugins-disabled",
         }.items():
@@ -666,7 +674,7 @@ class PluginBrowserPermissionsTests(unittest.TestCase):
         body = (
             b'--test-boundary\r\nContent-Disposition: form-data; name="plugin"; filename="'
             + filename.encode() + b'"\r\nContent-Type: application/java-archive\r\n\r\n'
-            + b"new-jar-content\r\n--test-boundary--\r\n"
+            + plugin_jar("example") + b"\r\n--test-boundary--\r\n"
         )
         return self.request(
             f"/upload?folder={folder}", body,
@@ -721,26 +729,39 @@ class PluginBrowserPermissionsTests(unittest.TestCase):
                 with self.subTest(headers=headers, folder=folder):
                     target = plugin_browser.folder_dir(folder) / "example.jar"
                     self.assertEqual(self.upload(folder, headers)[0], 200)
-                    self.assertEqual(target.read_bytes(), b"new-jar-content")
-                    target.write_bytes(b"old-jar")
+                    if folder == "plugins":
+                        self.assertFalse(target.exists())
+                        plugin_browser._plugin_service.apply_pending(self.root, controlled_start=True)
+                    self.assertEqual(target.read_bytes(), plugin_jar("example"))
+                    target.write_bytes(plugin_jar("example", "old"))
                     self.assertEqual(self.upload(folder, headers)[0], 200)
-                    self.assertEqual(target.read_bytes(), b"new-jar-content")
+                    if folder == "plugins":
+                        self.assertEqual(target.read_bytes(), plugin_jar("example", "old"))
+                        plugin_browser._plugin_service.apply_pending(self.root, controlled_start=True)
+                    self.assertEqual(target.read_bytes(), plugin_jar("example"))
                     status, _, _ = self.request(f"/delete?folder={folder}&name=example.jar", headers=headers)
                     self.assertEqual(status, 200)
+                    if folder == "plugins":
+                        self.assertTrue(target.exists())
+                        plugin_browser._plugin_service.apply_pending(self.root, controlled_start=True)
                     self.assertFalse(target.exists())
 
-    def test_disable_requires_admin_and_admin_can_move_jar(self):
+    def test_disable_requires_admin_and_admin_can_queue_disable(self):
         root = plugin_browser.folder_dir("plugins")
         root.mkdir()
         target = root / "example.jar"
-        target.write_bytes(b"original")
+        content = plugin_jar("example")
+        target.write_bytes(content)
         route = "/jar_action?action=disable&name=example.jar"
         self.assertEqual(self.request(route)[0], 403)
-        self.assertEqual(target.read_bytes(), b"original")
+        self.assertEqual(target.read_bytes(), content)
         self.assertFalse(plugin_browser.DISABLED_PLUGINS_DIR.exists())
         self.assertEqual(self.request(route, headers=self.admin_headers()[0])[0], 200)
+        self.assertTrue(target.exists())
+        self.assertTrue(plugin_browser._plugin_service.status(self.root, "example")["user_disabled"])
+        plugin_browser._plugin_service.apply_pending(self.root, controlled_start=True)
         self.assertFalse(target.exists())
-        self.assertEqual((plugin_browser.DISABLED_PLUGINS_DIR / target.name).read_bytes(), b"original")
+        self.assertTrue(any(p.read_bytes() == content for p in plugin_browser.DISABLED_PLUGINS_DIR.glob("*.jar")))
 
     def test_security_jar_actions_reject_non_admin_before_loading_security(self):
         routes = ["/api/security/reconcile", "/api/security/anti-xray"]

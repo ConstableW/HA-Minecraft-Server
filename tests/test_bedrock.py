@@ -26,6 +26,9 @@ player_model = load_module("player_model")
 options_config = load_module("options_config")
 
 
+from test_security_etappe23 import jar
+
+
 class BedrockTests(unittest.TestCase):
     def test_defaults_include_bedrock_disabled(self):
         self.assertIs(options_config.PACKAGED_DEFAULTS["bedrock_enabled"], False)
@@ -81,12 +84,12 @@ class BedrockTests(unittest.TestCase):
             data = Path(tmp)
             plugins = data / "plugins"
             plugins.mkdir()
-            (plugins / "Geyser-Spigot.jar").write_text("geyser", encoding="utf-8")
-            (plugins / "floodgate-spigot.jar").write_text("floodgate", encoding="utf-8")
+            (plugins / "Geyser-Spigot.jar").write_bytes(jar("Geyser-Spigot"))
+            (plugins / "floodgate-spigot.jar").write_bytes(jar("floodgate"))
             (plugins / "LuckPerms.jar").write_text("luckperms", encoding="utf-8")
-            bedrock.disable(data)
-            self.assertTrue((data / "plugins-disabled" / "Geyser-Spigot.jar").is_file())
-            self.assertTrue((data / "plugins-disabled" / "floodgate-spigot.jar").is_file())
+            bedrock.disable(data, controlled_start=True)
+            self.assertTrue(any(bedrock.plugin_service.identity(p) == "geyser-spigot" for p in (data / "plugins-disabled").glob("*.jar")))
+            self.assertTrue(any(bedrock.plugin_service.identity(p) == "floodgate" for p in (data / "plugins-disabled").glob("*.jar")))
             self.assertTrue((plugins / "LuckPerms.jar").is_file())
 
     def test_bedrock_name_deduplication(self):
