@@ -1,6 +1,6 @@
-# Challenge-System (Teil 1 Kern, Teil 2 Katalog)
+# Challenge-System (Kern, Katalog, Oberfläche und Dauerrotation)
 
-Stand: 28.11.2026. Kein Commit. **Linux/Live ungetestet** (kein Server in der Entwicklungsumgebung; alle
+Stand: 29.11.2026. Kein Commit. **Linux/Live ungetestet** (kein Server in der Entwicklungsumgebung; alle
 Tests laufen mit eingespeistem RCON-Ausführer und Dateien).
 
 ## Überblick
@@ -20,7 +20,7 @@ Module unter `minecraft-java/rootfs/usr/local/lib/ha-minecraft/`:
 | `challenges_catalog.json` + `.schema.json` | 24 Vorlagen und 4 Pakete, Schema |
 | `challenge_bridge.py` | `/challenge` im Spiel |
 
-Die alte UI (`plugin_browser.py`) bleibt unverändert sichtbar; ihr Handler wurde nur repariert (siehe unten).
+Der Challenge-Reiter (`plugin_browser.py`) folgt dem freigegebenen Mockup `docs/artefakte/challenges-neu/challenges-neu.html` und bindet seine Challenge-Aktionen ausschließlich an `challenge_api.py` an.
 
 ## Datenmodell (schema_version 2)
 
@@ -130,8 +130,7 @@ Intern **UTC** (`…Z`). Eingaben `start_local`/`end_local` sind Wanduhrzeit in 
 (Frühjahr 02:30) → Offset vor der Umstellung; doppelte Zeit (Herbst) → die erste. Start: `manual`, `immediate`
 (nächster Takt) oder `scheduled`. Ende: `manual`, `scheduled`, `duration` (ab dem echten Start; `end_at` wird beim
 Start gesetzt) oder `first_completion` (läuft ohne Zeitlimit bis jemand fertig ist). Pause zählt nicht; End-/
-Dauerzeiten laufen in der Pause weiter. Die alte UI bezeichnet ihre Zeitfelder ausdrücklich als UTC; sie werden
-jetzt vom Scheduler ausgewertet (D2, getestet über den Handler).
+Dauerzeiten laufen in der Pause weiter. Die Oberfläche nimmt Startzeiten lokal entgegen (Zeitzone aus der Add-on-Option `timezone`) und zeigt Endzeiten lokal an.
 
 ## Katalog und Pakete
 
@@ -171,18 +170,18 @@ kampf, bauen, entdecken, ueberleben, zeit.
 Bei „Höchster Wert“ ist das Ziel nur der Richtwert für den Fortschrittsbalken; es gewinnt, wer am meisten hat
 (mindestens > 0).
 
-Pakete (`api.start_package`, alles oder nichts, alle Challenges parallel):
+Pakete (`api.start_package`, gemeinsam validiert; die ersten drei Pakete starten parallel):
 
 | id | Inhalt | Dauer |
 |---|---|---|
 | `probewoche` | Weitwanderer, Erzbaron (128 Erze), Nachtwache | 7 T |
 | `wochenende` | Petri Heil, Fackelträger, Wochenend-Dauerspieler | 2 T 12 Std |
 | `ferienwoche` | Weitwanderer (8 km), Monsterjäger (250), Aufforster (80), Tierzüchter (30), Ferien-Dauerbrenner (40 h) | 7 T |
-| `dauerrotation` | Tagesspieler, Sprintkönig, Petri Heil (12 Fänge) | 1 T |
+| `dauerrotation` | reihum Tagesspieler, Sprintkönig, Petri Heil (12 Fänge), jeweils eine Challenge | wöchentlich, Laufdauer 7 T |
 
-„Dauerrotation“: Die API kennt keinen automatischen Neustart. Das Paket wird täglich neu gestartet; der
-persistente Zähler sorgt dafür, dass die Belohnung jeder Vorlage reihum wechselt (Test
-`test_dauerrotation_rotates_rewards_with_every_start`). Automatisches Wiederholen ist ein offener Punkt.
+„Dauerrotation“ aktiviert jetzt einen persistenten Wochenplan (siehe unten). Der Katalog enthält weiterhin
+die ursprünglichen Tagesvorgaben; der Rotationsablauf setzt die Laufdauer auf sieben Tage. Die drei anderen
+Pakete behalten ihre bisherigen Laufzeiten.
 
 Tests: `tests/test_challenge_catalog.py` lädt jede Vorlage und jedes Paket, validiert, spielt jede Vorlage per
 `preview` → `create_from_template` → `start` → Zählung → Ende → Gewinner → Belohnung durch.
@@ -205,17 +204,73 @@ Gewinner, Start-/Endzeitpunkte, Fortschritt, `reward_bundle_index` u. Ä. werden
 `start` oder den Scheduler. Das niedrige `machine.save_challenge` bleibt für Wiederherstellung/Altpfad
 unverändert (der alte Test legt damit einen abgeschlossenen Eintrag an).
 
-## Handler der alten UI (D1) – ohne sichtbare Änderung
+## Oberfläche nach Mockup „challenges-neu“
 
-`plugin_browser.challenge_action`: Der Block `if winner:` stand eingerückt auf Aktionsebene; dadurch war
-`winner` für `duplicate`/`delete` ungebunden (UnboundLocalError) und `complete` ohne Gewinner endete in
-„Unbekannte Challenge-Aktion“. Jetzt steht er unter `complete`. `complete` und `duplicate` laufen über
-`challenge_api.end/duplicate` (derselbe Abschlusspfad wie der Scheduler), `delete` bleibt bei
-`challenge_machine.delete_challenge(allow_active=True)`, weil die alte UI laufende Challenges bewusst löscht
-und `api.delete` das ablehnt (sonst sichtbare Verhaltensänderung). Zusätzlich kann das Formular keine laufende
-Challenge mehr anlegen (`status` nur `draft`/`planned`; bestehende Challenges behalten ihren Status). Kein neues
-HTML, keine neuen Felder oder Texte. Tests: `tests/test_challenge_handler.py` (Duplizieren, Löschen,
-Abschließen mit/ohne Gewinner, Zeitfelder D2, gefälschter Status).
+- Laufende Challenges: Ziel, Fortschrittsbalken und Führender, lokales Ende, reservierte Belohnung;
+  Pausieren/Fortsetzen, Duplizieren, Beenden. Geplante Läufe stehen in derselben Tabelle mit ihrer Startzeit.
+- Vorlagen-Katalog: alle 24 echten Vorlagen plus eigene Vorlagen, Filter Alle/Sammeln/Laufen/Kampf/Bauen/
+  Entdecken. Weitere Kategorien sind über Alle erreichbar. Die Liste scrollt innerhalb der Karte.
+- Pakete: Probewoche, Wochenende, Ferienwoche, Dauerrotation. Paketname startet das Paket; das gemeinsame
+  Startfeld ist optional (leer = jetzt), sonst lokale Zeit. Aktive Rotation zeigt den nächsten Start und Beenden.
+- Startformular mit fünf Angaben: Ziel, Dauer in Tagen, lokaler Start, Belohnung reihum aus den
+  Katalogpools, OPs ausschließen. Mehrziel-Vorlagen haben mehrere Teilwerte innerhalb der Angabe Ziel.
+  Entfernungen stehen in Metern, Spielzeit in Minuten; es gibt keine cm-/Ticks-Eingabe.
+- Die Login-Vorschau aktualisiert sich über die API ohne Speichern. Sie verwendet denselben Textgenerator
+  wie die echte Login-Meldung. Vor Reservierung steht ehrlich „reihum: …“, nach Start die konkrete Belohnung.
+- „Als Vorlage speichern“ speichert einen bestehenden Challenge-Entwurf; solche Entwürfe erscheinen im
+  Vorlagen-Katalog. Ein Start daraus erzeugt einen neuen Lauf. Duplizieren öffnet eine geplante Kopie;
+  Starten verwendet diese Kopie direkt. Export lädt die Formularkonfiguration als JSON ohne Laufzeitdaten
+  herunter, ohne dabei eine Challenge anzulegen. Kein freier Befehlseditor.
+- Nicht-Admins sehen Daten und Katalogfilter, aber keine Formulare oder Änderungsaktionen. Der bestehende
+  Admin-Check schützt auch direkt gefälschte POSTs. HTML-Attribute und Texte werden escaped; die dynamische
+  Vorschau setzt ausschließlich `textContent`. Zahlen, Termine, Vorlage und Belohnungsauswahl werden
+  vor dem Schreiben serverseitig geprüft; Rohwerte/Status/Gewinner aus versteckten Fake-Feldern wirken nicht.
+
+Kleine API-Ergänzungen: `data_paths`, `form_model`, `form_payload`, `preview_form`, `submit_form`,
+`saved_templates`, `rotation_status`, `stop_rotation`. Sie bündeln Darstellungseingaben und nutzen die
+bestehenden Anlage-/Validierungs-/Startfunktionen. Es gibt kein zusätzliches Vorlagendateiformat.
+Einheitenfaktoren bleiben ausschließlich in `challenge_machine.to_internal/from_internal`; der neue
+Adapter `display_objective` wählt m/min und verwendet diese Funktionen. Der cm-/Ticks-Wert wird beim
+Formularübergang verworfen und genau aus dem menschlichen Wert abgeleitet (Tests inklusive Export/Import).
+
+Der alte Rohfeld-Handler `save_challenge` entfällt. `complete` benutzt nur `api.end`; zusätzliche `say`-/
+LuckPerms-Effekte aus der alten UI sind entfernt, damit Belohnungen nur über das Journal laufen. Der noch
+erreichbare Löschhandler benutzt `api.delete` und lehnt laufende Challenges ab. Spielerprofilaktionen im
+anderen Reiter sind unverändert. Eine Journal-Reparaturkarte ist nicht im Mockup und wurde nicht ergänzt.
+
+## Wöchentliche Dauerrotation
+
+`api.start_package(..., "dauerrotation")` aktiviert die Rotation einmalig; ein weiterer Start während einer
+aktiven Rotation erzeugt keinen zusätzlichen Lauf. Standardmäßig startet die erste Challenge sofort,
+alternativ zum lokalen Wunschzeitpunkt. Danach erzeugt `scheduler_tick` automatisch eine neue Challenge
+je sieben UTC-Tage, reihum aus dem gespeicherten Paket. Das ist ein Intervall ab dem gewählten Start,
+keine lokale Kalenderwoche; bei Sommer-/Winterzeit kann sich die lokale Uhrzeit um eine Stunde verschieben.
+
+`challenge-definitions.json` enthält zusätzlich `weekly_rotation`: `enabled`, `next_at` (UTC), `cursor`,
+`payloads` (validierter Paketschnappschuss), `current_id`, `last_queued_at`. Ein Paketupdate verändert eine
+bereits aktive Rotation nicht. Beenden und erneut Starten lädt den aktuellen Katalog, behält aber den Cursor.
+
+Unter der bestehenden Dateisperre werden neuer geplanter Lauf, nächster Termin und Cursor **gemeinsam
+atomar** gespeichert. Erst danach startet der normale Schedulerpfad die Challenge. Ein Absturz zwischen
+Einreihen und Start lässt einen wiederaufnehmbaren geplanten Lauf zurück, keinen verbrauchten Wochenplatz.
+Ein bereits eingereihter Lauf wird auch nach langer Auszeit zuerst wieder aufgenommen. Nach mehreren
+verpassten Terminen gibt es genau eine Nachholung; der Cursor rückt einmal, der nächste Termin liegt wieder
+im ursprünglichen Wochentakt. Die nachgeholte Challenge hat ab ihrem tatsächlichen Start sieben Tage
+Laufzeit; daher kann sie bis zu ihrem Ende mit dem nächsten Wochenlauf überlappen.
+
+Automatische Rotationsstarts warten bei nicht erreichbarem RCON. Nach Rückkehr wird genau einmal nachgeholt.
+Die vorhandene Regel für Vergabeversuche bleibt erhalten: RCON-Ausfall verbraucht keine Versuche.
+„Beenden“ an der Rotationskarte deaktiviert zukünftige Starts und verwirft einen noch eingereihten Start;
+ein bereits laufender Durchgang läuft regulär zu Ende. „Beenden“ am laufenden Rotationsdurchgang beendet
+diesen mit Gewinnerauswertung und deaktiviert ebenfalls die Rotation. Automatische Abschlüsse schalten
+die Rotation nicht ab. Beim Wiederaktivieren beginnt das Intervall neu und die Vorlagenfolge läuft weiter.
+
+Tests: `tests/test_challenge_ui_rotation.py` prüft Admin/Nicht-Admin, HTML-Escaping, Formularvalidierung,
+Einheiten-Rundlauf, Login-Vorschau, alle 24 Vorlagen, Export, Pause/Fortsetzen, Kopie, Wochenwechsel,
+UTC/DST, Neustart, lange Auszeit, Absturz nach Einreihen, fehlgeschriebenen Zustand, konkurrierende Takte,
+Stop/Wiederaufnahme und RCON-Ausfall. Die bestehenden Handler-/Katalogtests prüfen das neue Verhalten
+anstelle der alten Rohfelder und der früheren drei parallelen Dauerrotations-Challenges.
+`tests/run.sh` entdeckt die neue Suite automatisch. Browser-Screenshot und Live-Minecraft sind ungeprüft.
 
 ## Migration
 
@@ -230,10 +285,7 @@ Ankündigung).
 
 - Linux/Live ungetestet: `rcon-cli`-Fehlertexte (Klassifizierung Transport/unklar basiert auf den typischen
   Meldungen), `lp … addtemp … replace`, `parent removetemp`, `execute … particle`, `list`-Format bei Floodgate.
-- UI-Anbindung an `challenge_api` nach Mockup `challenges-neu` (inkl. Admin-Ansicht für `failed`/`needs_review`
-  mit `list_grants`/`retry_grant`). Dabei die UI-eigenen Abschluss-Effekte (`rotate_exclusive_winner` + `say`)
-  entfernen, sonst Ankündigung/Gruppe doppelt (harmlos), und den Hinweis „nur eine aktive Challenge“.
-- Automatischer Neustart für „Dauerrotation“ (z. B. Zeitplan-Feld am Paket).
+- Optionale Admin-Ansicht für `failed`/`needs_review` mit `list_grants`/`retry_grant` (nicht Bestandteil des freigegebenen Mockups).
 - Echte durchgehende Partikelspur (Emission alle 10 s ist eine Aura), Fortschritt aus Advancements.
 - `Dockerfile`: `challenge_api.py` und `challenge_rewards.py` stehen nicht in der CRLF-/chmod-Liste (reine
   Importmodule, Python verträgt CRLF; bei Bedarf ergänzen).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""plugin_browser.challenge_action (old UI handler): duplicate, delete, complete and the timing fields (D1/D2).
+"""plugin_browser.challenge_action: shared actions and replacement of the old raw-field form.
 
 The handler is exercised without HTTP: form parsing, rendering and RCON are replaced by recorders,
 everything else (challenge_machine, challenge_api, files) is real.
@@ -131,15 +131,12 @@ class DuplicateDeleteCompleteTests(HandlerCase):
         self.assertEqual(self.stored(), {})
         self.assertEqual(self.rcon, [], "nothing announced for a planned challenge")
 
-    def test_delete_running_challenge_archives_progress_and_announces(self):
+    def test_delete_running_challenge_is_refused_by_api(self):
         challenge_id = self.running_with_winner()
         message = self.act("delete", challenge_id=challenge_id)
-        self.assertEqual(message, "Challenge wurde geloescht.")
-        self.assertEqual(self.stored(), {})
-        history = machine.load_history(self.paths)["completed"]
-        self.assertEqual([item["archive_reason"] for item in history], ["deleted_while_running"])
-        self.assertEqual(len(self.rcon), 1)
-        self.assertTrue(self.rcon[0].startswith("say [Challenge] Laufen wurde geloescht"))
+        self.assertIn("erst beenden", message)
+        self.assertEqual(self.stored()[challenge_id]["status"], "active")
+        self.assertEqual(self.rcon, [])
 
     def test_complete_with_winner_uses_the_single_completion_path(self):
         challenge_id = self.running_with_winner()
@@ -148,11 +145,11 @@ class DuplicateDeleteCompleteTests(HandlerCase):
         finished = self.stored()[challenge_id]
         self.assertEqual(finished["status"], "completed")
         self.assertEqual(finished["winner_profile_ids"], [self.ids["Alex"]])
-        self.assertEqual(self.permissions.rotated, [self.ids["Alex"]])
+        self.assertEqual(self.permissions.rotated, [], "UI must not duplicate backend reward effects")
         self.assertEqual(len(machine.load_history(self.paths)["completed"]), 1)
         grants = [grant for grant in machine.load_reward_state(self.paths)["grants"].values() if grant["challenge_id"] == challenge_id]
         self.assertTrue(grants and all(grant["status"] == "pending" for grant in grants), "rewards are queued in the journal")
-        self.assertTrue(any(command.startswith("say [Challenge]") for command in self.rcon))
+        self.assertEqual(self.rcon, [], "announcements are handled by the reward journal")
         # A second click must not announce or grant twice.
         before = len(grants)
         self.act("complete", challenge_id=challenge_id)
@@ -181,98 +178,65 @@ class DuplicateDeleteCompleteTests(HandlerCase):
         self.handler.challenge_action("duplicate")
         self.assertIn("nur im Adminmodus", self.messages[0][0])
 
-    def test_start_and_deactivate_still_work(self):
+    def test_start_pause_resume_use_api(self):
         created = api.create(self.paths, payload("Start", "walk", 100, "m"), T0)
-        self.assertEqual(self.act("start", challenge_id=created["challenge_id"]), "Challenge wurde gestartet und live angekuendigt.")
-        self.assertEqual(self.stored()[created["challenge_id"]]["status"], "active")
-        self.assertEqual(self.act("deactivate", challenge_id=created["challenge_id"]), "Challenge wurde deaktiviert.")
-        self.assertEqual(self.stored()[created["challenge_id"]]["status"], "planned")
+        cid = created["challenge_id"]
+        self.assertEqual(self.act("start", challenge_id=cid), "Challenge wurde gestartet.")
+        self.assertEqual(self.stored()[cid]["status"], "active")
+        self.act("pause", challenge_id=cid)
+        self.assertEqual(self.stored()[cid]["status"], "paused")
+        self.act("resume", challenge_id=cid)
+        self.assertEqual(self.stored()[cid]["status"], "active")
 
 
 class TimingFieldsThroughHandlerTests(HandlerCase):
-    """D2: the old form's timing fields (UTC) are now evaluated by the scheduler."""
+    """Local-time form replaces old UTC/raw fields; server validation precedes saving."""
 
     def form_for(self, **extra):
-        form = {
-            "challenge_id": "",
-            "name": "Zeitplan",
-            "description": "Test",
-            "objective_1_id": "ziel",
-            "objective_1_name": "Ziel",
-            "objective_1_type": "distance_travel",
-            "objective_1_material": "",
-            "objective_1_target": "10000",
-            "objective_1_world_scope": "all",
-            "winner_mode": "first_completion",
-            "status": "planned",
-            "start_mode": "manual",
-            "start_at": "",
-            "end_mode": "manual",
-            "end_at": "",
-            "duration_seconds": "0",
-        }
+        form = {"source_id": "weitwanderer", "target_0": "100", "duration_days": "1",
+                "start_local": "2026-07-03T18:00", "reward_id": "source", "exclude_ops": "true"}
         form.update(extra)
         return form
 
     def save(self, **extra):
-        message = self.act("save_challenge", **self.form_for(**extra))
+        message = self.act("launch", **self.form_for(**extra))
         self.assertTrue(message.startswith("Challenge wurde geplant"), message)
         return list(self.stored().values())[-1]
 
-    def test_scheduled_start_and_scheduled_end_are_evaluated(self):
-        start = T0 + timedelta(hours=2)
-        end = start + timedelta(hours=5)
-        saved = self.save(start_mode="scheduled", start_at=machine.iso(start), end_mode="scheduled", end_at=machine.iso(end))
-        self.assertEqual((saved["status"], saved["start_at"], saved["end_at"]), ("planned", machine.iso(start), machine.iso(end)))
-        self.assertEqual(self.tick(start - timedelta(minutes=1))["started"], [])
-        self.assertEqual(self.tick(start + timedelta(seconds=1))["started"], [saved["challenge_id"]])
-        self.assertEqual(self.stored()[saved["challenge_id"]]["status"], "active")
-        self.assertEqual(self.tick(end - timedelta(minutes=1))["ended"], [])
-        ended = self.tick(end + timedelta(seconds=1))["ended"]
-        self.assertEqual([item["challenge_id"] for item in ended], [saved["challenge_id"]])
-        self.assertEqual(self.stored()[saved["challenge_id"]]["status"], "completed")
+    def test_scheduled_local_start_and_duration_are_evaluated(self):
+        saved = self.save()
+        start = datetime(2026, 7, 3, 16, tzinfo=timezone.utc)
+        self.assertEqual(saved["start_at"], machine.iso(start))
+        self.assertEqual(self.tick(start - timedelta(seconds=1))["started"], [])
+        self.assertEqual(self.tick(start)["started"], [saved["challenge_id"]])
+        self.assertEqual(self.tick(start + timedelta(hours=23))["ended"], [])
+        self.assertEqual(len(self.tick(start + timedelta(days=1))["ended"]), 1)
 
-    def test_duration_counts_from_the_real_start(self):
-        saved = self.save(start_mode="immediate", end_mode="duration", duration_seconds="3600")
-        self.assertEqual(self.stored()[saved["challenge_id"]]["duration_seconds"], 3600)
-        self.assertEqual(self.tick(T0)["started"], [saved["challenge_id"]])
-        running = self.stored()[saved["challenge_id"]]
-        started = machine.parse_utc(running["started_at"])
-        self.assertEqual(running["end_at"], machine.iso(started + timedelta(hours=1)))
-        self.assertEqual(self.tick(started + timedelta(minutes=59))["ended"], [])
-        self.assertEqual(len(self.tick(started + timedelta(minutes=61))["ended"]), 1)
+    def test_duration_counts_from_real_start_after_downtime(self):
+        saved = self.save()
+        late = datetime(2026, 7, 4, 16, tzinfo=timezone.utc)
+        self.tick(late)
+        self.assertEqual(self.stored()[saved["challenge_id"]]["end_at"], machine.iso(late + timedelta(days=1)))
 
-    def test_editing_a_running_challenge_keeps_start_and_recomputes_duration_end(self):
-        saved = self.save(start_mode="immediate", end_mode="duration", duration_seconds="3600")
-        self.tick(T0)
-        started = machine.parse_utc(self.stored()[saved["challenge_id"]]["started_at"])
-        self.form = self.form_for(challenge_id=saved["challenge_id"], start_mode="immediate", end_mode="duration", duration_seconds="7200", status="active")
-        self.messages.clear()
-        self.handler.challenge_action("save_challenge")
-        edited = self.stored()[saved["challenge_id"]]
-        self.assertEqual(edited["status"], "active")
-        self.assertEqual(edited["started_at"], machine.iso(started))
-        self.assertEqual(edited["end_at"], machine.iso(started + timedelta(hours=2)))
+    def test_invalid_time_is_refused_without_saving(self):
+        message = self.act("launch", **self.form_for(start_local="not a date"))
+        self.assertIn("fehlgeschlagen", message)
+        self.assertEqual(self.stored(), {})
 
-    def test_invalid_timing_is_saved_but_reported_and_never_started(self):
-        message = self.act("save_challenge", **self.form_for(start_mode="scheduled", start_at=""))
-        self.assertIn("ungueltig", message)
-        saved = list(self.stored().values())[-1]
-        self.assertIn("start_at", machine.validate_challenge(self.stored()[saved["challenge_id"]])["field_errors"])
-        self.assertEqual(self.tick(T0 + timedelta(days=30))["started"], [])
-        self.assertEqual(self.stored()[saved["challenge_id"]]["status"], "planned")
-
-    def test_forged_status_cannot_create_a_running_challenge(self):
+    def test_forged_status_is_not_a_form_input(self):
         for status in ("active", "completed", "paused"):
-            with self.subTest(status=status):
-                self.act("save_challenge", **self.form_for(name=f"Gefälscht {status}", status=status))
+            self.save(status=status)
         self.assertEqual({item["status"] for item in self.stored().values()}, {"planned"})
         self.assertEqual(machine.load_progress(self.paths)["progress"], {})
 
-    def test_past_end_time_of_the_form_does_not_end_a_planned_challenge(self):
-        saved = self.save(end_mode="scheduled", end_at="2020-01-01T00:00:00Z")
-        self.assertEqual(self.tick(datetime(2026, 7, 1, tzinfo=timezone.utc))["ended"], [])
-        self.assertEqual(self.stored()[saved["challenge_id"]]["status"], "planned")
+    def test_old_raw_field_endpoint_is_no_longer_available(self):
+        self.assertEqual(self.act("save_challenge", name="Old", status="active", objective_1_target="10000"), "Unbekannte Challenge-Aktion.")
+        self.assertEqual(self.stored(), {})
+
+    def test_forged_end_time_cannot_override_form_duration(self):
+        saved = self.save(end_at="2020-01-01T00:00:00Z", end_mode="scheduled")
+        self.assertEqual(saved["end_mode"], "duration")
+        self.assertEqual(saved["end_at"], "")
 
 
 if __name__ == "__main__":

@@ -946,6 +946,19 @@ def default_objective_name(metric_id, material=""):
     return f"{base}: {short}" if short else base
 
 
+def display_objective(objective):
+    """Canonical UI units; conversion is shared with normalization and statistics."""
+    result = copy.deepcopy(objective)
+    spec = UNITS.get(result.get("target_unit"))
+    if not spec:
+        return result  # Keep invalid legacy units visible for validation.
+    family = spec["family"]
+    unit = {"distance": "m", "time": "min"}.get(family, result["target_unit"])
+    result["target_unit"] = unit
+    result["target_value"] = from_internal(result["target"], unit)
+    return result
+
+
 def objective_target_text(objective):
     return f"{format_number(objective.get('target_value') or 0)} {objective.get('target_unit') or ''}".strip()
 
@@ -2286,6 +2299,8 @@ def status_summary(paths, now=None, tz_name=None, ranking_limit=10):
     reward_state = load_reward_state(paths)
     groups = {"active": [], "scheduled": [], "planned": [], "completed": []}
     for challenge in challenges:
+        challenge = copy.deepcopy(challenge)
+        challenge["objectives"] = [display_objective(item) for item in challenge.get("objectives", [])]
         status = challenge.get("status")
         end_at = parse_utc(challenge.get("end_at")) if challenge.get("end_at") else None
         start_at = parse_utc(challenge.get("start_at")) if challenge.get("start_at") else None
@@ -2506,6 +2521,84 @@ def _end_due(challenge, progress, now):
     return ""
 
 
+ROTATION_INTERVAL = timedelta(days=7)
+
+
+def configure_rotation(paths, payloads, start_at, now=None):
+    """Persist the validated package snapshot; repeated activation is idempotent."""
+    with state_lock(paths):
+        data = load_challenges(paths)
+        current = data.get("weekly_rotation") or {}
+        if current.get("enabled"):
+            return current
+        rotation = {
+            "enabled": True, "next_at": iso(start_at),
+            "cursor": int(current.get("cursor", 0)),
+            "payloads": copy.deepcopy(payloads),
+        }
+        data["weekly_rotation"] = rotation
+        save_challenges(paths, data)
+        return copy.deepcopy(rotation)
+
+
+def stop_rotation(paths):
+    with state_lock(paths):
+        data = load_challenges(paths)
+        rotation = data.get("weekly_rotation") or {}
+        rotation["enabled"] = False
+        # A queued run may survive a crash before start. Stopping cancels it too.
+        for challenge in data["challenges"]:
+            if challenge.get("challenge_id") == rotation.get("current_id") and challenge.get("status") == "planned":
+                challenge["status"] = "cancelled"
+        data["weekly_rotation"] = rotation
+        save_challenges(paths, data)
+
+
+def queue_rotation_due(paths, now):
+    """One catch-up only. Cursor, due date and queued challenge share one atomic write.
+
+    The regular start phase recovers a crash after this write. A queued run is
+    never replaced by another catch-up, even after an extended interruption.
+    """
+    with state_lock(paths):
+        data = load_challenges(paths)
+        rotation = data.get("weekly_rotation") or {}
+        if not rotation.get("enabled"):
+            return []
+        pending = _find(data, rotation.get("current_id"))
+        due = parse_utc(rotation["next_at"])
+        if pending and pending.get("status") == "planned":
+            if now >= due:
+                rotation["next_at"] = iso(due + (int((now - due) // ROTATION_INTERVAL) + 1) * ROTATION_INTERVAL)
+                save_challenges(paths, data)
+            return [pending["challenge_id"]]
+        if now < due:
+            return []
+        cursor = rotation["cursor"]
+        payload = copy.deepcopy(rotation["payloads"][cursor % len(rotation["payloads"])])
+        ids = {item["challenge_id"] for item in data["challenges"]}
+        ids.update(item.get("challenge_id") for item in load_history(paths).get("completed", []))
+        payload.update({
+            "challenge_id": unique_challenge_id(ids, f"rotation_{cursor}_{now.strftime('%Y%m%d')}"),
+            "status": "planned", "start_mode": "immediate", "start_at": "",
+            "package_id": "dauerrotation",
+        })
+        challenge = normalize_challenge(payload)
+        validation = validate_challenge(challenge)
+        if not validation["valid"]:
+            raise ValueError("; ".join(validation["errors"]))
+        data["challenges"].append(challenge)
+        rotation.update({
+            "current_id": challenge["challenge_id"], "cursor": cursor + 1,
+            "last_queued_at": iso(now),
+            "next_at": iso(due + (int((now - due) // ROTATION_INTERVAL) + 1) * ROTATION_INTERVAL),
+        })
+        save_challenges(paths, data)
+        return [challenge["challenge_id"]]
+
+
+
+
 def scheduler_tick(paths, now=None, executor=None, data_dir=None, active_world="", tz_name=None, online_players=None):
     """One scheduler step (called every 10 s by ha-minecraft).
 
@@ -2547,8 +2640,13 @@ def scheduler_tick(paths, now=None, executor=None, data_dir=None, active_world="
         ops = load_ops(paths)
         challenges = load_challenges(paths)
         challenges_changed = False
+        if rcon_ready:
+            queue_rotation_due(paths, now)
+        challenges = load_challenges(paths)
         # 1. starts
         for challenge in challenges["challenges"]:
+            if challenge.get("package_id") == "dauerrotation" and not rcon_ready:
+                continue
             if not _start_due(challenge, now):
                 continue
             validation = validate_challenge(challenge, profiles)

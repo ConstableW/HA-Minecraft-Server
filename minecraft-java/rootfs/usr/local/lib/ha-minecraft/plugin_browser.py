@@ -2805,111 +2805,162 @@ def render_profile_edit_form(profile):
 
 
 def render_challenges_panel(status, options, is_admin=False, edit_challenge_id=""):
-    challenge = load_challenge_module()
-    overview = challenge_overview(status, options)
-    profiles = overview.get("profiles") or []
-    progress = overview.get("progress") or {}
-    validations = overview.get("validations") or {}
-    profile_names = {profile.get("profile_id"): profile.get("display_name") for profile in profiles}
-    edit_challenge = challenge.get_challenge(challenge.data_paths(DATA_DIR), edit_challenge_id) if edit_challenge_id else None
+    api = load_challenge_api_module()
+    paths = api.data_paths(DATA_DIR)
+    tz = options.get("timezone") or "Europe/Berlin"
+    overview = api.list_status(paths, tz_name=tz)
+    templates = api.list_templates() + api.saved_templates(paths)
+    packages = api.list_packages()
+    rotation = api.rotation_status(paths, tz)
+    esc = lambda value: html.escape(str(value if value is not None else ""), quote=True)
+    categories = {"sammeln": "Sammeln", "laufen": "Laufen", "kampf": "Kampf", "bauen": "Bauen", "entdecken": "Entdecken"}
 
-    def validation_badge(challenge_id):
-        validation = validations.get(challenge_id) or {}
-        status_text = validation.get("status") or "unknown"
-        cls = "good" if status_text == "valid" else "pending" if status_text == "warning" else "warning"
-        notes = "; ".join((validation.get("errors") or []) + (validation.get("warnings") or []))
-        return f"<span class='{cls}' title='{html.escape(notes)}'>{html.escape(status_text)}</span>"
+    def action_form(action, label, cid=""):
+        return (f'<form method="post" action="./challenge_action?action={action}">'
+                f'<input type="hidden" name="challenge_id" value="{esc(cid)}">'
+                f'<button class="ch-link" type="submit">{label}</button></form>')
 
-    def challenge_rows(items, planned=False, active=False, history=False):
-        rows = []
-        seen = set()
-        for item in items:
-            cid = str(item.get("challenge_id") or "")
-            if history and cid in seen:
-                continue
-            seen.add(cid)
-            objectives = ", ".join(f"{obj.get('name') or obj.get('id')} ({obj.get('target')})" for obj in item.get("objectives") or [])
-            winners = ", ".join(profile_names.get(pid, pid) for pid in item.get("winner_profile_ids") or ([item.get("winner_profile_id")] if item.get("winner_profile_id") else [])) or "-"
-            actions = ""
-            if is_admin and planned:
-                actions = (
-                    f"<form method='post' action='./challenge_action?action=start'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button type='submit'>Starten</button></form>"
-                    f"<a class='button' href='./?tab=challenges&edit_challenge={quote(cid)}'>Bearbeiten</a>"
-                    f"<form method='post' action='./challenge_action?action=duplicate'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button type='submit'>Duplizieren</button></form>"
-                    f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Challenge loeschen?')\"><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='danger' type='submit'>Loeschen</button></form>"
-                )
-            elif is_admin and active:
-                actions = (
-                    f"<a class='button' href='./?tab=challenges&edit_challenge={quote(cid)}'>Bearbeiten</a>"
-                    f"<form method='post' action='./challenge_action?action=deactivate'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='warning' type='submit'>Deaktivieren</button></form>"
-                    f"<form method='post' action='./challenge_action?action=complete'><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='warning' type='submit'>Abschliessen</button></form>"
-                    f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Aktive Challenge wirklich loeschen? Fortschritt wird entfernt.')\"><input type='hidden' name='challenge_id' value='{html.escape(cid)}'><button class='danger' type='submit'>Loeschen</button></form>"
-                )
-            rows.append(
-                f"<tr><td><code>{html.escape(cid)}</code><div>{html.escape(str(item.get('name') or ''))}</div></td>"
-                f"<td>{html.escape(str(item.get('status') or ''))}</td><td>{validation_badge(cid) if not history else 'archiviert'}</td>"
-                f"<td>{html.escape(str(item.get('start_at') or item.get('started_at') or '-'))}</td><td>{html.escape(str(item.get('end_at') or item.get('completed_at') or '-'))}</td>"
-                f"<td>{html.escape(objectives or '-')}</td><td>{html.escape(winners)}</td><td>{actions}</td></tr>"
-            )
-        return "\n".join(rows) or "<tr><td colspan='8' class='empty'>Keine Eintraege.</td></tr>"
-
-    active_cards = []
-    for item in overview.get("active") or []:
-        cid = item.get("challenge_id")
-        safe_cid = html.escape(str(cid or ""))
-        active_actions = ""
+    rows = []
+    running = overview["active"] + overview["scheduled"]
+    for item in running:
+        leader = next(iter(item["ranking"]), None)
+        leading = "Noch kein Fortschritt"
+        if leader:
+            values = "; ".join(f'{goal["current_value"]} {goal["unit"]}' for goal in leader["objectives"])
+            leading = (f'<progress max="100" value="{int(leader["percent"])}" aria-label="Fortschritt"></progress>'
+                       f'<small>{esc(leader["display_name"])} {esc(values)}</small>')
+        if item["status"] == "planned":
+            leading = "Start: " + esc(item["start_local"] or "sofort")
+        actions = ""
         if is_admin:
-            active_actions = (
-                f"<div class='button-row'>"
-                f"<a class='button' href='./?tab=challenges&edit_challenge={quote(str(cid or ''))}'>Bearbeiten</a>"
-                f"<form method='post' action='./challenge_action?action=deactivate'><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='warning' type='submit'>Deaktivieren</button></form>"
-                f"<form method='post' action='./challenge_action?action=complete'><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='warning' type='submit'>Abschliessen</button></form>"
-                f"<form method='post' action='./challenge_action?action=delete' onsubmit=\"return confirm('Aktive Challenge wirklich loeschen? Fortschritt wird entfernt.')\"><input type='hidden' name='challenge_id' value='{safe_cid}'><button class='danger' type='submit'>Loeschen</button></form>"
-                f"</div>"
-            )
-        profile_rows = []
-        for profile_id, payload in ((progress.get(cid) or {}).items()):
-            parts = []
-            for objective_id, objective in (payload.get("progress") or {}).items():
-                parts.append(f"{objective_id}: {objective.get('current', 0)} / {objective.get('target', 0)}")
-            profile_rows.append(
-                f"<tr><td>{html.escape(str(profile_names.get(profile_id, profile_id)))}</td><td>{html.escape(str(payload.get('status') or 'active'))}</td><td>{html.escape('; '.join(parts) or '-')}</td></tr>"
-            )
-        active_cards.append(
-            f"""
-  <div class="panel">
-    <h2>Aktiv: {html.escape(str(item.get('name') or cid))}</h2>
-    <div class="grid">
-      <div class="metric"><div class="label">Teilnehmer</div><div class="value">{len(progress.get(cid) or {})}</div></div>
-      <div class="metric"><div class="label">Gewinnerlogik</div><div class="value">{html.escape(str(item.get('winner_mode') or '-'))}</div></div>
-      <div class="metric"><div class="label">Titel</div><div class="value">{html.escape(', '.join(str(r.get('title')) for r in item.get('rewards') or [] if r.get('type') == 'rotating_challenge_title') or '-')}</div></div>
-    </div>
-    {active_actions}
-    <table><thead><tr><th>Profil</th><th>Status</th><th>Fortschritt</th></tr></thead><tbody>{''.join(profile_rows) or "<tr><td colspan='3' class='empty'>Noch kein Fortschritt.</td></tr>"}</tbody></table>
-  </div>"""
-        )
-    builder = render_challenge_builder(profiles, edit_challenge) if is_admin else ""
-    return f"""
-  <h1>Challenges</h1>
-  {''.join(active_cards) or "<div class='panel'><h2>Aktiv</h2><p class='empty'>Keine aktive Challenge.</p></div>"}
-  <div class="panel">
-    <h2>Geplant</h2>
-    <table><thead><tr><th>Challenge</th><th>Status</th><th>Validierung</th><th>Start</th><th>Ende</th><th>Ziele</th><th>Gewinner</th><th>Aktion</th></tr></thead><tbody>{challenge_rows(overview.get('planned') or [], planned=True)}</tbody></table>
-  </div>
-  <div class="panel">
-    <h2>Vergangen</h2>
-    <table><thead><tr><th>Challenge</th><th>Status</th><th>Archiv</th><th>Start</th><th>Ende</th><th>Ziele</th><th>Gewinner</th><th>Aktion</th></tr></thead><tbody>{challenge_rows((overview.get('history') or []) + (overview.get('completed') or []), history=True)}</tbody></table>
-  </div>
-  <div class="panel">
-    <h2>Einstellungen</h2>
-    <div class="grid">
-      <div class="metric"><div class="label">Spielerprofile</div><div class="value">{html.escape(str(overview.get('profile_count') or 0))}</div></div>
-      <div class="metric"><div class="label">Titel</div><div class="value">{html.escape(str(len((overview.get('titles') or {}).get('titles') or {})))}</div></div>
-      <div class="metric"><div class="label">MQTT</div><div class="value muted">optional vorbereitet</div></div>
-    </div>
-    <p class="hint">Im MVP ist eine aktive Challenge gleichzeitig erlaubt. Fortschritt wird profilbezogen gespeichert; Account-Rohdaten bleiben getrennt.</p>
-  </div>
-  {builder}"""
+            if item["status"] in {"active", "paused"}:
+                actions += action_form("resume" if item["status"] == "paused" else "pause", "Fortsetzen" if item["status"] == "paused" else "Pausieren", item["challenge_id"])
+            actions += action_form("duplicate", "Duplizieren", item["challenge_id"])
+            actions += action_form("cancel" if item["status"] == "planned" else "complete", "Beenden", item["challenge_id"])
+        rows.append(f'''<tr><td><b>{esc(item['name'])}</b><small>{esc(item['difficulty'])} · {esc(categories.get(item['category'], item['category']))}{' · pausiert' if item['status'] == 'paused' else ''}</small></td>
+          <td>{esc('; '.join(goal['text'] for goal in item['objectives']))}</td><td>{leading}</td>
+          <td>{esc(item['end_text'])}</td><td>{esc(item['reward_text'])}</td>{'<td class="ch-actions">' + actions + '</td>' if is_admin else ''}</tr>''')
+    if not rows:
+        rows.append(f'<tr><td colspan="{6 if is_admin else 5}">Keine laufenden Challenges.</td></tr>')
+    filters = '<button type="button" class="ch-filter" data-category="" aria-pressed="true">Alle</button>'
+    filters += ''.join(f'<button type="button" class="ch-filter" data-category="{key}" aria-pressed="false">{label}</button>' for key, label in categories.items())
+    template_rows = []
+    for template in templates:
+        start = f'<a class="ch-link" href="./?tab=challenges&amp;edit_challenge={quote(template["id"], safe="") }#challenge-start">→ Starten</a>' if is_admin else ""
+        template_rows.append(f'<div data-template-category="{esc(template["category"])}">{esc(template["name"])} · {esc(template["difficulty"])} · {esc(template["duration_text"])} {start}</div>')
+    package_rows = []
+    for package in packages:
+        description = "jede Woche eine neue" if package["id"] == "dauerrotation" else f'{len(package["templates"])} Challenges parallel, {package["duration_text"]}'
+        controls = ""
+        name = esc(package["name"])
+        if is_admin:
+            if package["id"] == "dauerrotation" and rotation["enabled"]:
+                controls = action_form("stop_rotation", "Beenden")
+            else:
+                name = (f'<button class="ch-link" type="submit" form="challenge-package-form" name="package_id" value="{esc(package["id"])}" aria-label="{esc(package["name"])} starten">{esc(package["name"])}</button>')
+        if package["id"] == "dauerrotation" and rotation["enabled"]:
+            description += " · Nächster Start: " + rotation["next_local"]
+        package_rows.append(f'<div class="ch-package"><b>{name}</b> · {esc(description)}{controls}</div>')
+    package_start = ('<form id="challenge-package-form" method="post" action="./challenge_action?action=start_package">'
+                     '<label>Start <input type="datetime-local" name="start_local" aria-label="Paketstart in lokaler Zeit"></label></form>') if is_admin else ""
+    builder = ""
+    if is_admin:
+        source_id = edit_challenge_id or "weitwanderer"
+        try:
+            builder = render_challenge_builder(api, paths, source_id, tz)
+        except ValueError as exc:
+            builder = f'<div class="ch-card">{esc(exc)}</div>'
+    controls = '<div class="ch-top-actions"><a class="button" href="#challenge-templates">+ Aus Vorlage starten</a><a class="button" href="#challenge-packages">Paket starten</a></div>' if is_admin else ""
+    # Scope every rule to this tab: other tabs retain their existing appearance.
+    return f'''<section class="challenge-ui">
+<style>
+.challenge-ui{{--ch-bg:#18181f;--ch-surface:#23232d;--ch-fg:#f2f2f5;--ch-muted:#a3a5b5;--ch-border:#3a3b4a;--ch-accent:#4c6ef5;--ch-ok:#69db7c;color:var(--ch-fg);font:14px/1.45 system-ui,sans-serif}}
+@media(prefers-color-scheme:light){{.challenge-ui{{--ch-bg:#f6f7f9;--ch-surface:#fff;--ch-fg:#1c1e24;--ch-muted:#5b6070;--ch-border:#d5d8df;--ch-accent:#3b5bdb;--ch-ok:#2b8a3e}}}}
+.challenge-ui .ch-heading,.challenge-ui .ch-title{{display:flex;justify-content:space-between;align-items:center;gap:8px}}
+.challenge-ui .ch-heading{{padding:16px}}.challenge-ui h1{{font-size:18px;margin:0}}
+.challenge-ui .ch-title span{{color:var(--ch-accent);font-size:12px}}
+.challenge-ui .ch-card{{padding:14px;margin:0 16px 16px;border:2px dashed var(--ch-accent);border-radius:8px;background:var(--ch-surface)}}
+.challenge-ui .ch-columns{{display:flex;gap:16px;margin:0 16px 16px}}.challenge-ui .ch-columns .ch-card{{flex:1;min-width:0;margin:0}}
+.challenge-ui .ch-table{{overflow-x:auto}}.challenge-ui table{{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}}
+.challenge-ui th{{color:var(--ch-muted);text-align:left}}.challenge-ui td{{border-top:1px solid var(--ch-border);padding:8px}}.challenge-ui th{{padding:6px}}
+.challenge-ui small{{display:block;font-size:12px;color:var(--ch-muted)}}.challenge-ui progress{{display:block;width:120px;height:8px;accent-color:var(--ch-ok)}}
+.challenge-ui .ch-actions form{{display:inline}}.challenge-ui .ch-link{{background:none;border:0;padding:2px;color:var(--ch-muted);font:inherit;text-decoration:none;cursor:pointer}}
+.challenge-ui .ch-actions .ch-link{{font-size:12px}}.challenge-ui .ch-actions form+form:before{{content:' · ';color:var(--ch-muted)}}
+.challenge-ui .ch-filter{{border:1px solid var(--ch-border);border-radius:10px;padding:2px 8px;background:transparent;color:var(--ch-fg);font-size:12px}}
+.challenge-ui .ch-filter[aria-pressed=true]{{border-color:var(--ch-accent)}}.challenge-ui .ch-filters{{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}}
+.challenge-ui .ch-catalog,.challenge-ui .ch-package{{font-size:13px;line-height:1.9}}.challenge-ui .ch-catalog{{max-height:130px;overflow:auto}}
+.challenge-ui input,.challenge-ui select{{color:var(--ch-fg);background:var(--ch-surface);border:1px solid var(--ch-border);padding:4px 8px;border-radius:0;max-width:100%;box-sizing:border-box}}
+.challenge-ui .ch-fields{{display:flex;gap:20px;flex-wrap:wrap;margin-top:10px;font-size:13px}}.challenge-ui .ch-fields>div{{min-width:0;max-width:100%}}
+.challenge-ui .ch-fields input:not([type=checkbox]){{width:160px}}.challenge-ui .ch-fields select{{width:310px}}
+.challenge-ui .ch-fields label{{display:block}}.challenge-ui .ch-preview{{margin-top:10px;padding:8px;background:var(--ch-bg);border:1px solid var(--ch-border);border-radius:4px;font-size:12px}}
+.challenge-ui .ch-buttons,.challenge-ui .ch-top-actions{{display:flex;gap:8px;flex-wrap:wrap}}.challenge-ui .ch-buttons{{margin-top:10px}}
+.challenge-ui .ch-buttons button,.challenge-ui .ch-top-actions a{{padding:6px 14px;border:1px solid var(--ch-border);background:var(--ch-surface);color:var(--ch-fg);border-radius:4px;font-size:13px}}
+.challenge-ui .ch-buttons button:first-child,.challenge-ui .ch-top-actions a:first-child{{border:0;background:var(--ch-accent);color:white}}
+.challenge-ui .ch-note{{margin-top:8px;font-size:12px;color:var(--ch-muted)}}.challenge-ui [hidden]{{display:none!important}}
+@media(max-width:760px){{.challenge-ui .ch-columns{{flex-direction:column}}.challenge-ui .ch-heading{{flex-wrap:wrap}}}}
+</style>
+<div class="ch-heading"><h1>Challenges</h1>{controls}</div>
+<div class="ch-card"><div class="ch-title"><b>Laufende Challenges ({len(overview['active'])})</b><span>neu</span></div>
+<div class="ch-table"><table><thead><tr><th>Challenge</th><th>Ziel</th><th>Führend</th><th>Endet</th><th>Belohnung</th>{'<th></th>' if is_admin else ''}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
+<div class="ch-note">Alle Spieler nehmen automatisch teil. OPs sind je nach Einstellung ausgeschlossen.</div></div>
+<div class="ch-columns"><div class="ch-card" id="challenge-templates"><div class="ch-title"><b>Vorlagen-Katalog</b><span>neu</span></div>
+<div class="ch-filters">{filters}</div><div class="ch-catalog">{''.join(template_rows)}</div><small>{len(templates)} Vorlagen</small></div>
+<div class="ch-card" id="challenge-packages"><div class="ch-title"><b>Pakete (mehrere auf einmal)</b><span>neu</span></div>{''.join(package_rows)}{package_start}
+<div class="ch-note">Start jetzt oder zu einem Zeitpunkt, Eingabe in lokaler Zeit ({esc(overview['timezone'])}).</div></div></div>
+{builder}
+<div class="ch-card"><div class="ch-title"><b>Belohnungs-Katalog</b><span>neu</span></div>
+<div style="font-size:13px;margin-top:8px">Fliegen (Tage) · Items (aus Liste) · XP-Level · Titel/Präfix · Partikelspur · Ankündigung. <span class="ch-note">Keine freien Befehle.</span></div></div>
+<script>
+(() => {{
+ const root = document.querySelector('.challenge-ui');
+ root.querySelectorAll('[data-category]').forEach(button => button.addEventListener('click', () => {{
+   root.querySelectorAll('[data-category]').forEach(other => other.setAttribute('aria-pressed', String(other === button)));
+   root.querySelectorAll('[data-template-category]').forEach(row => row.hidden = Boolean(button.dataset.category && row.dataset.templateCategory !== button.dataset.category));
+ }}));
+ const form = root.querySelector('#challenge-start-form');
+ if (!form) return;
+ let request = 0, timer;
+ const output = root.querySelector('#challenge-login-preview');
+ form.addEventListener('input', () => {{
+   clearTimeout(timer);
+   const sequence = ++request;
+   output.textContent = 'Vorschau wird aktualisiert …';
+   timer = setTimeout(async () => {{
+     try {{
+       const response = await fetch('./challenge_action?action=preview', {{method:'POST', body:new URLSearchParams(new FormData(form))}});
+       if (!response.ok) throw new Error('Vorschau nicht verfügbar.');
+       const result = await response.json();
+       if (sequence === request) output.textContent = result.valid ? result.login_preview : result.errors.join(' ');
+     }} catch (error) {{ if (sequence === request) output.textContent = 'Vorschau nicht verfügbar. Bitte erneut versuchen.'; }}
+   }}, 200);
+ }});
+}})();
+</script></section>'''
+
+
+def render_challenge_builder(api, paths, source_id, tz_name):
+    model = api.form_model(paths, source_id, tz_name)
+    esc = lambda value: html.escape(str(value), quote=True)
+    fields = []
+    defaults = {"source_id": source_id, "duration_days": str(model["duration_days"]), "reward_id": "source", "exclude_ops": "true" if model["exclude_ops"] else "false"}
+    for index, goal in enumerate(model["objectives"]):
+        value = goal["target_value"]
+        defaults[f"target_{index}"] = str(value)
+        fields.append(f'<label for="challenge-target-{index}">{esc(goal["name"])}</label><input id="challenge-target-{index}" name="target_{index}" type="number" min="1" step="1" required value="{esc(value)}"> {esc(goal["target_unit"])}')
+    reward_options = ''.join(f'<option value="{esc(pool["id"])}">{esc(pool["text"])}</option>' for pool in model["reward_pools"])
+    preview = api.preview_form(paths, defaults, tz_name=tz_name)
+    text = preview["login_preview"] if preview["valid"] else ' '.join(preview["errors"])
+    return f'''<div class="ch-card" id="challenge-start"><div class="ch-title"><b>Starten: {esc(model['name'])}</b><span>neu, nur 5 Angaben</span></div>
+<form id="challenge-start-form" method="post" action="./challenge_action?action=launch">
+<input type="hidden" name="source_id" value="{esc(source_id)}">
+<div class="ch-fields"><div>Ziel<br>{''.join(fields)}</div>
+<div><label for="challenge-duration">Dauer</label><input id="challenge-duration" name="duration_days" type="number" min="0.0007" max="365" step="any" required value="{esc(model['duration_days'])}"> Tage</div>
+<div><label for="challenge-local-start">Start</label><input id="challenge-local-start" name="start_local" type="datetime-local"><small>Leer = jetzt · lokale Zeit ({esc(tz_name)})</small></div>
+<div><label for="challenge-reward">Belohnung</label><select id="challenge-reward" name="reward_id">{reward_options}</select></div>
+<div><label for="challenge-exclude-ops">OPs ausschließen</label><input id="challenge-exclude-ops" type="checkbox" name="exclude_ops" value="true"{' checked' if model['exclude_ops'] else ''}> ja</div></div>
+<div class="ch-preview"><b>Vorschau Login-Meldung:</b> <span id="challenge-login-preview" role="status" aria-live="polite">{esc(text)}</span></div>
+<div class="ch-buttons"><button type="submit">Starten</button><button type="submit" formaction="./challenge_action?action=save_template">Als Vorlage speichern</button><button type="submit" formaction="./challenge_action?action=export">Export</button></div>
+</form></div>'''
 
 
 def selected_attr(value, current):
@@ -2918,92 +2969,6 @@ def selected_attr(value, current):
 
 def checked_attr(value):
     return " checked" if value else ""
-
-
-def render_challenge_builder(profiles, existing=None):
-    existing = existing or {}
-    selected_profiles = set(existing.get("selected_profiles") or [])
-    profile_options = "".join(
-        f"<option value='{html.escape(str(profile.get('profile_id')))}'{selected_attr(profile.get('profile_id'), profile.get('profile_id') if profile.get('profile_id') in selected_profiles else '')}>{html.escape(str(profile.get('display_name') or profile.get('profile_id')))}</option>"
-        for profile in profiles
-    )
-    objectives = existing.get("objectives") if isinstance(existing.get("objectives"), list) else []
-    if not objectives:
-        objectives = [{}]
-    title = ""
-    for reward in existing.get("rewards") or []:
-        if reward.get("type") == "rotating_challenge_title":
-            title = str(reward.get("title") or "")
-            break
-    heading = "Challenge bearbeiten" if existing.get("challenge_id") else "Challenge Builder"
-    submit_label = "Aenderungen speichern" if existing.get("challenge_id") else "Validieren und planen"
-    return f"""
-  <div class="panel">
-    <h2>{heading}</h2>
-    <form method="post" action="./challenge_action?action=save_challenge" class="config-form">
-      <input type="hidden" name="challenge_id" value="{html.escape(str(existing.get('challenge_id') or ''))}">
-      <input type="hidden" name="status" value="{html.escape(str(existing.get('status') or 'planned'))}">
-      <div class="form-grid">
-        <label><span>Name</span><input name="name" required placeholder="Minenwoche" value="{html.escape(str(existing.get('name') or ''))}"></label>
-        <label><span>Beschreibung</span><input name="description" placeholder="Baue 1000 Stone ab" value="{html.escape(str(existing.get('description') or ''))}"></label>
-        <label><span>Kategorie</span><input name="category" value="{html.escape(str(existing.get('category') or 'mining'))}"></label>
-        <label><span>Icon</span><input name="icon" value="{html.escape(str(existing.get('icon') or 'mdi:trophy'))}"></label>
-        <label><span>Teilnehmer</span><select name="participant_mode"><option value="all_known"{selected_attr('all_known', existing.get('participant_mode') or 'all_known')}>Alle bekannten Profile</option><option value="all_joining"{selected_attr('all_joining', existing.get('participant_mode'))}>Alle Joiner</option><option value="selected"{selected_attr('selected', existing.get('participant_mode'))}>Ausgewaehlte Profile</option><option value="tags"{selected_attr('tags', existing.get('participant_mode'))}>Profile mit Tags</option><option value="opt_in"{selected_attr('opt_in', existing.get('participant_mode'))}>Opt-in</option></select></label>
-        <label><span>Ausgewaehlte Profile</span><select name="selected_profile">{profile_options}</select></label>
-        <label><span>Start</span><select name="start_mode"><option value="manual"{selected_attr('manual', existing.get('start_mode') or 'manual')}>Manuell</option><option value="immediate"{selected_attr('immediate', existing.get('start_mode'))}>Sofort</option><option value="scheduled"{selected_attr('scheduled', existing.get('start_mode'))}>Datum/Uhrzeit</option></select></label>
-        <label><span>Startzeit UTC</span><input name="start_at" placeholder="2026-07-19T18:00:00Z" value="{html.escape(str(existing.get('start_at') or ''))}"></label>
-        <label><span>Ende</span><select name="end_mode"><option value="manual"{selected_attr('manual', existing.get('end_mode') or 'manual')}>Manuell</option><option value="scheduled"{selected_attr('scheduled', existing.get('end_mode'))}>Datum/Uhrzeit</option><option value="duration"{selected_attr('duration', existing.get('end_mode'))}>Nach Dauer</option><option value="first_completion"{selected_attr('first_completion', existing.get('end_mode'))}>Erster Abschluss</option></select></label>
-        <label><span>Endzeit UTC</span><input name="end_at" placeholder="2026-07-26T18:00:00Z" value="{html.escape(str(existing.get('end_at') or ''))}"></label>
-        <label><span>Dauer Sekunden</span><input name="duration_seconds" type="number" min="0" value="{html.escape(str(existing.get('duration_seconds') or 0))}"></label>
-        <label><span>Gewinnerlogik</span><select name="winner_mode"><option value="first_completion"{selected_attr('first_completion', existing.get('winner_mode') or 'first_completion')}>Erster Abschluss</option><option value="highest_value_at_end"{selected_attr('highest_value_at_end', existing.get('winner_mode'))}>Hoechster Wert bei Ablauf</option><option value="individual_completion"{selected_attr('individual_completion', existing.get('winner_mode'))}>Persoenliche Challenge</option></select></label>
-        <label><span>Tie-Break</span><select name="tie_break"><option value="manual_decision"{selected_attr('manual_decision', existing.get('tie_break') or 'manual_decision')}>Manuelle Entscheidung</option><option value="earliest_completion"{selected_attr('earliest_completion', existing.get('tie_break'))}>Fruehester Abschluss</option><option value="multiple_winners"{selected_attr('multiple_winners', existing.get('tie_break'))}>Mehrere Gewinner</option></select></label>
-        <label><span>Rotierender Titel</span><input name="title" placeholder="Minenkoenig" value="{html.escape(title)}"></label>
-      </div>
-      <h3>Ziele</h3>
-      <div id="objective-list">
-        {''.join(render_objective_builder_row(index + 1, objective) for index, objective in enumerate(objectives))}
-      </div>
-      <button type="button" onclick="addObjectiveRow()">Aufgabe hinzufuegen</button>
-      <div class="checks">
-        <label class="check"><input type="checkbox" name="allow_late_join" value="true"{checked_attr(existing.get('allow_late_join', True))}><span>Neue Spieler waehrend Laufzeit zulassen</span></label>
-        <label class="check"><input type="checkbox" name="exclude_ops" value="true"{checked_attr(existing.get('exclude_ops'))}><span>OPs ausschliessen</span></label>
-      </div>
-      <button type="submit">{submit_label}</button>
-    </form>
-    <script>
-      let objectiveIndex = 1;
-      function addObjectiveRow() {{
-        objectiveIndex += 1;
-        const html = `{render_objective_builder_row("__INDEX__")}`.replaceAll("__INDEX__", objectiveIndex);
-        const wrapper = document.createElement("div");
-        wrapper.innerHTML = html;
-        document.getElementById("objective-list").appendChild(wrapper.firstElementChild);
-      }}
-    </script>
-  </div>"""
-
-
-def render_objective_builder_row(index, objective=None):
-    objective = objective or {}
-    idx = html.escape(str(index))
-    current_type = str(objective.get("type") or "block_break")
-    objective_id = html.escape(str(objective.get("id") or f"goal_{idx}"))
-    objective_name = html.escape(str(objective.get("name") or f"Aufgabe {idx}"))
-    material = html.escape(str(objective.get("material") or objective.get("stat") or objective.get("mob") or ""))
-    target = html.escape(str(objective.get("target") or 1000))
-    world_scope = html.escape(str(objective.get("world_scope") or "all"))
-    return f"""
-        <div class="subpanel objective-row">
-          <h3>Aufgabe {idx}</h3>
-          <div class="form-grid">
-            <label><span>Zieltyp</span><select name="objective_{idx}_type"><option value="block_break"{selected_attr('block_break', current_type)}>Bloecke abbauen</option><option value="play_time"{selected_attr('play_time', current_type)}>Spielzeit</option><option value="block_place"{selected_attr('block_place', current_type)}>Bloecke platzieren</option><option value="item_craft"{selected_attr('item_craft', current_type)}>Items herstellen</option><option value="item_collect"{selected_attr('item_collect', current_type)}>Items sammeln</option><option value="mob_kill"{selected_attr('mob_kill', current_type)}>Mobs toeten</option><option value="distance_travel"{selected_attr('distance_travel', current_type)}>Distanz</option><option value="experience_gain"{selected_attr('experience_gain', current_type)}>XP</option><option value="minecraft_stat"{selected_attr('minecraft_stat', current_type)}>Minecraft-Statistik</option><option value="external_progress"{selected_attr('external_progress', current_type)}>Externer Fortschritt</option></select></label>
-            <label><span>Ziel-ID</span><input name="objective_{idx}_id" value="{objective_id}"></label>
-            <label><span>Name</span><input name="objective_{idx}_name" value="{objective_name}"></label>
-            <label><span>Material/Stat/Mob</span><input name="objective_{idx}_material" placeholder="minecraft:stone" value="{material}"></label>
-            <label><span>Zielwert</span><input name="objective_{idx}_target" type="number" min="1" value="{target}"></label>
-            <label><span>Welt</span><input name="objective_{idx}_world_scope" value="{world_scope}"></label>
-          </div>
-        </div>"""
 
 
 def render_permissions_panel(status, options, is_admin=False):
@@ -4400,8 +4365,9 @@ class PluginBrowser(BaseHTTPRequestHandler):
         form = parse_urlencoded_form(self)
         if form is None:
             return
-        challenge = load_challenge_module()
-        paths = challenge.data_paths(DATA_DIR)
+        if action in {"link_accounts", "unlink_account", "update_profile"}:
+            challenge = load_challenge_module()
+            paths = challenge.data_paths(DATA_DIR)
         try:
             if action == "link_accounts":
                 account_keys = [value for key, value in form.items() if key.startswith("account_") and value]
@@ -4434,135 +4400,52 @@ class PluginBrowser(BaseHTTPRequestHandler):
                             pass
                 self.render_index("Spielerprofil wurde gespeichert.", tab="players")
                 return
-            if action == "save_challenge":
-                selected_profiles = [form.get("selected_profile", "")] if form.get("selected_profile") else []
-                objective_indexes = sorted(
-                    {
-                        int(match.group(1))
-                        for key in form
-                        for match in [re.fullmatch(r"objective_(\d+)_id", str(key))]
-                        if match
-                    }
-                )
-                objectives = []
-                for idx in objective_indexes:
-                    objective_id = str(form.get(f"objective_{idx}_id") or f"goal_{idx}").strip()
-                    objective_name = str(form.get(f"objective_{idx}_name") or objective_id).strip()
-                    objective_target = str(form.get(f"objective_{idx}_target") or "1").strip()
-                    if not objective_id and not objective_target:
-                        continue
-                    objectives.append(
-                        {
-                            "id": objective_id or f"goal_{idx}",
-                            "name": objective_name or objective_id or f"Aufgabe {idx}",
-                            "type": form.get(f"objective_{idx}_type", "block_break"),
-                            "material": form.get(f"objective_{idx}_material", ""),
-                            "target": objective_target or "1",
-                            "world_scope": form.get(f"objective_{idx}_world_scope", "all"),
-                            "count_mode": "challenge_delta",
-                        }
-                    )
-                if not objectives:
-                    objectives = [
-                        {
-                            "id": form.get("objective_id", "main_goal"),
-                            "name": form.get("objective_id", "main_goal"),
-                            "type": form.get("objective_type", "block_break"),
-                            "material": form.get("material", ""),
-                            "target": form.get("target", "1"),
-                            "world_scope": "all",
-                            "count_mode": "challenge_delta",
-                        }
-                    ]
-                payload = {
-                    "challenge_id": form.get("challenge_id", ""),
-                    "name": form.get("name", ""),
-                    "description": form.get("description", ""),
-                    "category": form.get("category", ""),
-                    "icon": form.get("icon", ""),
-                    "participant_mode": form.get("participant_mode", "all_known"),
-                    "selected_profiles": selected_profiles,
-                    "start_mode": form.get("start_mode", "manual"),
-                    "start_at": form.get("start_at", ""),
-                    "end_mode": form.get("end_mode", "manual"),
-                    "end_at": form.get("end_at", ""),
-                    "duration_seconds": form.get("duration_seconds", "0"),
-                    "winner_mode": form.get("winner_mode", "first_completion"),
-                    "tie_break": form.get("tie_break", "manual_decision"),
-                    "title": form.get("title", ""),
-                    "allow_late_join": form.get("allow_late_join") == "true",
-                    "exclude_ops": form.get("exclude_ops") == "true",
-                    # A form can never create a running challenge: start only via "start" or the scheduler.
-                    "status": form.get("status") if form.get("status") in {"draft", "planned"} else "planned",
-                    "ranking_objective_id": objectives[0].get("id") if objectives else "",
-                    "objectives": objectives,
-                }
-                saved = challenge.save_challenge(paths, payload)
-                status = status_payload()
-                overview = challenge_overview(status, options)
-                validation = challenge.validate_challenge(saved, overview.get("profiles") or [], status.get("worlds_dynamic") or [])
-                message = "Challenge wurde geplant." if validation.get("valid") else "Challenge wurde gespeichert, ist aber noch ungueltig: " + "; ".join(validation.get("errors") or [])
-                if saved.get("status") == "active":
-                    try:
-                        rcon_command(options, f"say [Challenge] {saved.get('name') or saved.get('challenge_id')} wurde aktualisiert.")
-                    except Exception:
-                        pass
-                    message = "Aktive Challenge wurde live aktualisiert."
-                self.render_index(message, tab="challenges")
+            api = load_challenge_api_module()
+            paths = api.data_paths(DATA_DIR)
+            tz = options.get("timezone") or "Europe/Berlin"
+            cid = form.get("challenge_id", "")
+            if action == "preview":
+                self.send_json(api.preview_form(paths, form, tz_name=tz))
                 return
-            if action == "start":
-                status = status_payload()
-                overview = challenge_overview(status, options)
-                started = challenge.start_challenge(paths, form.get("challenge_id", ""), overview.get("profiles") or [], status.get("worlds_dynamic") or [])
-                try:
-                    rcon_command(options, f"say [Challenge] {started.get('name') or started.get('challenge_id')} wurde gestartet.")
-                except Exception:
-                    pass
-                self.render_index("Challenge wurde gestartet und live angekuendigt.", tab="challenges")
+            if action in {"launch", "save_template", "export"}:
+                result = api.submit_form(paths, form, action, tz_name=tz)
+                if action == "export":
+                    body = result.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Disposition", 'attachment; filename="challenge.json"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_no_cache_headers()
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                message = "Als Vorlage gespeichert." if action == "save_template" else "Challenge wurde gestartet." if result["status"] == "active" else "Challenge wurde geplant."
+            elif action == "start_package":
+                local = form.get("start_local", "").strip()
+                if local and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", local):
+                    raise ValueError("Start: gültige lokale Zeit eingeben.")
+                api.start_package(paths, form.get("package_id", ""), start_local=local or None, tz_name=tz)
+                message = "Paket wurde geplant." if local else "Paket wurde gestartet."
+            elif action == "stop_rotation":
+                api.stop_rotation(paths)
+                message = "Dauerrotation wurde beendet."
+            elif action == "duplicate":
+                saved = api.duplicate(paths, cid)
+                self.render_index("Challenge wurde dupliziert.", tab="challenges", edit_challenge="saved:" + saved["challenge_id"])
                 return
-            if action == "deactivate":
-                deactivated = challenge.deactivate_challenge(paths, form.get("challenge_id", ""))
-                try:
-                    rcon_command(options, f"say [Challenge] {deactivated.get('name') or deactivated.get('challenge_id')} wurde deaktiviert.")
-                except Exception:
-                    pass
-                self.render_index("Challenge wurde deaktiviert.", tab="challenges")
-                return
-            if action == "complete":
-                # Same completion path as the scheduler (winners, journal, history).
-                completed = load_challenge_api_module().end(paths, form.get("challenge_id", ""))
-                winner = completed.get("winner_profile_id")
-                if winner:
-                    permissions = load_permissions_module()
-                    status = status_payload()
-                    profiles = challenge_overview(status, options).get("profiles") or []
-                    perm_paths = permissions.data_paths(DATA_DIR)
-                    permissions.ensure_managed_challenge_groups(perm_paths, options, rcon_command, "challenge_system")
-                    permissions.rotate_exclusive_winner(perm_paths, options, rcon_command, profiles, winner, "challenge_system")
-                    summary = challenge.completion_summary(paths, form.get("challenge_id", ""))
-                    try:
-                        rcon_command(options, f"say [Challenge] {summary.get('name') or completed.get('name') or completed.get('challenge_id')} gewonnen von {summary.get('winner_name') or winner}. Titel: {summary.get('title') or '-'}")
-                    except Exception:
-                        pass
-                self.render_index("Challenge wurde abgeschlossen und archiviert.", tab="challenges")
-                return
-            if action == "duplicate":
-                load_challenge_api_module().duplicate(paths, form.get("challenge_id", ""))
-                self.render_index("Challenge wurde dupliziert.", tab="challenges")
-                return
-            if action == "delete":
-                existing = challenge.get_challenge(paths, form.get("challenge_id", ""))
-                challenge.delete_challenge(paths, form.get("challenge_id", ""), allow_active=True)
-                if existing and existing.get("status") == "active":
-                    try:
-                        rcon_command(options, f"say [Challenge] {existing.get('name') or existing.get('challenge_id')} wurde geloescht.")
-                    except Exception:
-                        pass
-                self.render_index("Challenge wurde geloescht.", tab="challenges")
-                return
-            self.render_index("Unbekannte Challenge-Aktion.", tab="challenges")
+            elif action in {"pause", "resume", "start", "complete", "cancel", "delete"}:
+                functions = {"pause": api.pause, "resume": api.resume, "start": api.start, "complete": api.end, "cancel": api.cancel, "delete": api.delete}
+                functions[action](paths, cid)
+                message = {"pause": "Challenge wurde pausiert.", "resume": "Challenge wird fortgesetzt.", "start": "Challenge wurde gestartet.", "complete": "Challenge wurde abgeschlossen und archiviert.", "cancel": "Challenge wurde beendet.", "delete": "Challenge wurde geloescht."}[action]
+            else:
+                message = "Unbekannte Challenge-Aktion."
+            self.render_index(message, tab="challenges")
         except Exception as exc:
-            self.render_index(f"Challenge-Aktion fehlgeschlagen: {exc}", tab="challenges")
+            if action == "preview":
+                self.send_json({"valid": False, "errors": [str(exc)], "login_preview": ""}, HTTPStatus.BAD_REQUEST)
+            else:
+                self.render_index(f"Challenge-Aktion fehlgeschlagen: {exc}", tab="challenges")
+
 
     def permissions_action(self, action):
         options = load_options()

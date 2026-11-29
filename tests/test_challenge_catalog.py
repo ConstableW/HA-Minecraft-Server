@@ -203,8 +203,9 @@ class PackagePlaythroughTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_every_package_starts_in_parallel_and_finishes(self):
-        for package_id, package in self.catalog["packages"].items():
+    def test_parallel_packages_start_and_finish(self):
+        for package_id in ("probewoche", "wochenende", "ferienwoche"):
+            package = self.catalog["packages"][package_id]
             with self.subTest(package=package_id):
                 self.tearDown()
                 self.setUp()
@@ -253,12 +254,22 @@ class PackagePlaythroughTests(unittest.TestCase):
         self.assertEqual(len(created), 3)
         self.assertTrue(all(item["status"] == "planned" and item["start_at"] == "2026-07-03T16:00:00Z" for item in created))
 
-    def test_dauerrotation_rotates_rewards_with_every_start(self):
+    def test_dauerrotation_rotates_templates_weekly_and_rewards_on_revisit(self):
+        created = api.start_package(self.paths, "dauerrotation", now=T0, tz_name=TZ, catalog=self.catalog)
+        self.assertEqual(len(created), 1)
         indexes = []
-        for day in range(4):
-            created = api.start_package(self.paths, "dauerrotation", now=T0 + timedelta(days=day), tz_name=TZ, catalog=self.catalog)
-            tages = next(item for item in created if item["template_id"] == "tagesspieler")
-            indexes.append(machine.load_reward_state(self.paths)["selections"][tages["challenge_id"]]["bundle_index"])
+        for week in range(10):
+            now = T0 + timedelta(weeks=week)
+            machine.scheduler_tick(self.paths, now=now)
+            rotation = machine.load_challenges(self.paths)["weekly_rotation"]
+            current = machine.get_challenge_raw(self.paths, rotation["current_id"])
+            if current["template_id"] == "tagesspieler":
+                indexes.append(machine.load_reward_state(self.paths)["selections"][current["challenge_id"]]["bundle_index"])
+            # Mark a real reward grant before ending, so the no-winner release does not undo the reservation.
+            state = machine.load_reward_state(self.paths)
+            rewards.queue_grants(state, current, [{"profile_id": self.ids["Alex"], "display_name": "Alex"}], now)
+            machine.save_reward_state(self.paths, state)
+            machine.finish_challenge(self.paths, current["challenge_id"], now=now, with_winners=False)
         self.assertEqual(indexes, [0, 1, 2, 0])
 
     def test_package_with_invalid_override_creates_nothing(self):
