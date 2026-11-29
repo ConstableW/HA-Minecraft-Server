@@ -186,6 +186,15 @@ def read_exact(sock, length):
     return bytes(data)
 
 
+def round_latency(milliseconds):
+    """Round to 10 ms steps so tiny jitter does not create new HA recorder rows."""
+    return int(round(float(milliseconds) / 10.0)) * 10
+
+
+def sorted_player_sample(names):
+    return ", ".join(sorted((name for name in names if name), key=lambda item: (item.lower(), item)))
+
+
 def minecraft_status(host, port, timeout=2.0):
     started = time.monotonic()
     host_bytes = host.encode("utf-8")
@@ -215,7 +224,7 @@ def minecraft_status(host, port, timeout=2.0):
     offset += consumed
     payload = packet_data[offset:offset + payload_length].decode("utf-8")
     status = json.loads(payload)
-    latency_ms = round((time.monotonic() - started) * 1000)
+    latency_ms = round_latency((time.monotonic() - started) * 1000)
     players = status.get("players") or {}
     version = status.get("version") or {}
     description = normalize_description(status.get("description"))
@@ -226,7 +235,7 @@ def minecraft_status(host, port, timeout=2.0):
         "protocol": version.get("protocol", ""),
         "players_online": players.get("online") if type(players.get("online")) is int and players["online"] >= 0 else None,
         "players_max": players.get("max", 0),
-        "player_sample": ", ".join(player.get("name", "") for player in players.get("sample", []) if player.get("name")),
+        "player_sample": sorted_player_sample(player.get("name", "") for player in players.get("sample", [])),
         "motd": description,
     }
 
@@ -286,6 +295,17 @@ def normalize_description(value):
     return ""
 
 
+def latency_main():
+    """Print only the rounded latency (0 if offline); used by the separate HA latency sensor."""
+    _, config = first_config()
+    host = os.environ.get("MINECRAFT_HOST", "127.0.0.1")
+    port = int(config.get("server_port") or os.environ.get("MINECRAFT_PORT", 25565))
+    try:
+        print(minecraft_status(host, port).get("latency_ms", 0))
+    except Exception:
+        print(0)
+
+
 def main():
     config_path, config = first_config()
     resolved_world = world_manager.resolve(config, DATA_DIR) if world_manager is not None else {"folder": resolve_active_world(config), "id": config.get("active_world") or re.sub(r"[^a-z0-9_.-]+", "-", resolve_active_world(config).strip().lower()).strip("-._") or "world", "display_name": "", "owner": "", "worlds": []}
@@ -330,9 +350,15 @@ def main():
             data["players_java"] = 0
             data["players_bedrock"] = 0
         data.setdefault("players", [])
+    # Stable order even when player_model is missing (HA container) or the server shuffles the sample.
+    if data.get("player_sample"):
+        data["player_sample"] = sorted_player_sample(str(data["player_sample"]).split(", "))
 
     print(json.dumps(data, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    main()
+    if "--latency" in sys.argv[1:]:
+        latency_main()
+    else:
+        main()

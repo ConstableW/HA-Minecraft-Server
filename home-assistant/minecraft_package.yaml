@@ -17,6 +17,14 @@ command_line:
         - bedrock_enabled
         - bedrock_port
   - sensor:
+      name: Minecraft Latency
+      unique_id: minecraft_latency
+      command: "python3 /config/minecraft_server_sensor.py --latency"
+      scan_interval: 30
+      unit_of_measurement: ms
+      icon: mdi:speedometer
+      value_template: "{{ value | int(0) }}"
+  - sensor:
       name: Minecraft Server Status
       unique_id: minecraft_server_status
       command: "python3 /config/minecraft_server_sensor.py"
@@ -24,11 +32,7 @@ command_line:
       value_template: "{{ 'online' if value_json.online else 'offline' }}"
       json_attributes:
         - online
-        - host
-        - port
-        - latency_ms
         - minecraft_version
-        - protocol
         - players_online
         - players_java
         - players_bedrock
@@ -42,20 +46,14 @@ command_line:
         - floodgate_status
         - bedrock_auth
         - bedrock_message
-        - motd
         - active_world
         - world_exists
         - worlds
         - world_count
         - plugin_count
-        - log_count
         - backup_count
         - latest_backup
-        - latest_backup_path
-        - latest_backup_mtime
         - backup_total_mb
-        - data_dir
-        - config_path
         - server_type
         - configured_version
         - error
@@ -100,12 +98,6 @@ template:
         unique_id: minecraft_bedrock_status
         state: "{{ state_attr('sensor.minecraft_server_status', 'bedrock_state') or 'inactive' }}"
         icon: mdi:minecraft
-
-      - name: Minecraft Latency
-        unique_id: minecraft_latency
-        state: "{{ state_attr('sensor.minecraft_server_status', 'latency_ms') | int(0) }}"
-        icon: mdi:speedometer
-        unit_of_measurement: ms
 
       - name: Minecraft Server Version
         unique_id: minecraft_server_version

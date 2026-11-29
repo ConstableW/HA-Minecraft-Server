@@ -54,3 +54,17 @@ Useful generated entities:
 - `sensor.minecraft_latest_backup`
 - `sensor.minecraft_world_count`
 - `sensor.minecraft_world_exists`
+
+## Recorder schonen
+
+`sensor.minecraft_server_status` enthält keine schnell wechselnden Attribute mehr (`latency_ms`, `host`, `port`, `protocol`, `motd`, `log_count`, `data_dir`, `config_path`, `latest_backup_path`, `latest_backup_mtime` sind entfallen). Die Latenz liefert `sensor.minecraft_latency` als eigener Sensor (`minecraft_server_sensor.py --latency`) in 10-ms-Stufen. Bestehende Automationen/Karten, die diese Attribute lesen, müssen angepasst werden. Wer die Historie nicht braucht:
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.minecraft_server_status
+      - sensor.minecraft_latency
+    entity_globs:
+      - sensor.minecraft_*_latency
+```

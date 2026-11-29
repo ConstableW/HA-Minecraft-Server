@@ -187,3 +187,20 @@ Plugins are ignored for `VANILLA`, because Vanilla Minecraft does not load Bukki
 ## Manual Validation
 
 Build on amd64 with the Home Assistant builder, install the add-on, set `eula: true`, start Paper, join the server, place a block, restart the add-on, and verify the world state remains. Then trigger a backup, restore it, and verify startup.
+
+## Recorder schonen
+
+Das manuelle HA-Paket (`minecraft_package.yaml`) fragt den Server alle 30 s ab. Damit die HA-Datenbank nicht wächst, enthält `sensor.minecraft_server_status` keine ständig wechselnden Attribute mehr (`latency_ms` u. a. wurden gestrichen), `player_sample` ist sortiert und `sensor.minecraft_latency` ist ein eigener Sensor in 10-ms-Stufen. Wer die Historie dieser Sensoren nicht braucht, schließt sie in der `configuration.yaml` vom Recorder aus:
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.minecraft_server_status
+      - sensor.minecraft_latency
+    # bei MQTT Discovery zusätzlich:
+    entity_globs:
+      - sensor.minecraft_*_latency
+```
+
+Hinweis: Automationen oder Karten, die `latency_ms` oder die gestrichenen Attribute (`host`, `port`, `protocol`, `motd`, `log_count`, `data_dir`, `config_path`, `latest_backup_path`, `latest_backup_mtime`) von `sensor.minecraft_server_status` lesen, müssen angepasst werden. Details: `docs/fixes/sensor-daempfung.md`.

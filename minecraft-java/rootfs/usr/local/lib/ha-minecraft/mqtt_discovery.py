@@ -193,7 +193,7 @@ def discovery_entities(discovery_prefix, topic_prefix, module=None):
         ("sensor", "players_java", "Minecraft Java Players", "{{ value_json.players_java | default(0) }}", "mdi:microsoft-xbox-controller", "players"),
         ("sensor", "players_bedrock", "Minecraft Bedrock Players", "{{ value_json.players_bedrock | default(0) }}", "mdi:cellphone", "players"),
         ("sensor", "players_max", "Minecraft Players Max", "{{ value_json.players_max | default(0) }}", "mdi:account-multiple-plus", "players"),
-        ("sensor", "latency", "Minecraft Latency", "{{ value_json.latency_ms | default(0) }}", "mdi:speedometer", "ms"),
+        ("sensor", "latency", "Minecraft Latency", "{{ ((value_json.latency_ms | default(0) | int(0) / 10) | round(0) * 10) | int }}", "mdi:speedometer", "ms"),
         ("sensor", "server_version", "Minecraft Server Version", "{{ value_json.minecraft_version | default(value_json.configured_version, true) }}", "mdi:tag", None),
         ("sensor", "active_world_id", "Minecraft Active World ID", "{{ value_json.active_world_id | default(value_json.active_slot, true) }}", "mdi:map-marker", None),
         ("sensor", "active_world", "Minecraft Active World", "{{ value_json.active_world | default('unknown') }}", "mdi:earth", None),
