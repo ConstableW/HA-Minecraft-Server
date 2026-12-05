@@ -80,7 +80,11 @@ shopt -s nullglob
 # (helpers in challenge_testlib.py, fixtures in tests/fixtures/).
 for suite in "${ROOT}"/tests/test_*.py; do
   # test_updater.py: vorbestehend rot auf origin/master, updater.py verwaist, siehe Bericht.
-  [[ "${suite##*/}" == "test_updater.py" ]] && continue
+  if [[ "${suite##*/}" == "test_updater.py" ]]; then
+    echo "Running ${suite##*/}"
+    echo "SKIPPED: ${suite##*/} (vorbestehend rot, updater.py verwaist)"
+    continue
+  fi
   echo "Running ${suite##*/}"
   python3 "${suite}" < /dev/null
 done
